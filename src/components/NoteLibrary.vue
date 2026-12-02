@@ -780,12 +780,13 @@ async function sideAll(show: boolean) {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 16px;
   background: rgba(0, 0, 0, 0.28);
 }
 
 .dialog {
-  width: 400px;
-  max-width: calc(100vw - 48px);
+  /* 自适应（本次更新）：窗口宽度不够时收窄，不再溢出 */
+  width: min(400px, calc(100vw - 32px));
   padding: 14px 16px;
   border-radius: calc(12px * var(--scale));
   background: var(--surface-panel);
@@ -793,7 +794,7 @@ async function sideAll(show: boolean) {
 }
 
 .dialog.small {
-  width: 340px;
+  width: min(340px, calc(100vw - 32px));
 }
 
 .d-head {

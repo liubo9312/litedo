@@ -218,8 +218,7 @@ async function useTemplate(t: TodoTemplate) {
 }
 
 .tm-card {
-  width: 460px;
-  max-width: calc(100vw - 48px);
+  width: min(460px, calc(100vw - 32px));
   max-height: 82vh;
   overflow-y: auto;
   padding: 14px 16px;

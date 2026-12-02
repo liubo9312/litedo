@@ -20,7 +20,6 @@ import { invoke } from '@tauri-apps/api/core'
 import type {
   CalendarCounts,
   TodoTemplate,
-  TodoTemplate,
   Note,
   NoteGroup,
   NoteRecord,
@@ -107,6 +106,8 @@ export const api = {
     dir: () => call<string>('data_dir'),
     location: () => call<{ path: string; portable: boolean; custom: boolean }>('data_location'),
     migrateAndUse: (newDir: string) => call<string>('data_migrate_and_use', { newDir }),
+    /** 迁回默认位置（AppData）：清掉自选指针后自动重启 */
+    useDefault: () => call<string>('data_use_default'),
     /** 导出整库备份快照（W-01） */
     exportBackup: (path: string) => call<void>('backup_export', { path }),
     /** 导出可阅读副本 HTML（W-03），只用于查看不能导回 */

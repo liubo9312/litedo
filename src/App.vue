@@ -10,6 +10,7 @@
 
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { cursorPosition, getCurrentWindow } from '@tauri-apps/api/window'
 import { api, messageOf } from './lib/api'
 import CompletionAnim from './components/CompletionAnim.vue'
 import Onboarding from './components/Onboarding.vue'
@@ -68,11 +69,35 @@ function idle(): boolean {
 }
 
 // relatedTarget 为空，说明鼠标离开了整个窗口
+// 本次更新：收起前先确认鼠标不是去抓窗口边缘的缩放热区（贴边时调宽高老被自动收起的修复）
+let lastResizeAt = 0
+let unlistenResize: UnlistenFn | undefined
+
+/** 光标是否还贴着窗口外沿（缩放热区在网页区域外，去抓它必先越出窗口） */
+async function cursorHuggingBorder(): Promise<boolean> {
+  try {
+    const cur = await cursorPosition()
+    const win = getCurrentWindow()
+    const pos = await win.outerPosition()
+    const size = await win.outerSize()
+    const pad = 14
+    return (
+      cur.x >= pos.x - pad && cur.x <= pos.x + size.width + pad &&
+      cur.y >= pos.y - pad && cur.y <= pos.y + size.height + pad
+    )
+  } catch {
+    return false
+  }
+}
+
 function onMouseOut(event: MouseEvent) {
   if (event.relatedTarget || collapseTimer) return
   if (!settings.current?.autoCollapse || !dock.docked || dock.collapsed) return
-  collapseTimer = window.setTimeout(() => {
+  if (Date.now() - lastResizeAt < 1200) return
+  collapseTimer = window.setTimeout(async () => {
     collapseTimer = undefined
+    if (Date.now() - lastResizeAt < 1200) return
+    if (await cursorHuggingBorder()) return
     if (idle()) dock.collapse()
   }, 260)
 }
@@ -119,6 +144,14 @@ onMounted(async () => {
   )
   document.addEventListener('mouseout', onMouseOut)
   document.addEventListener('pointermove', onPointerMove)
+  // 拖动缩放期间窗口尺寸连续变化：记住最近一次缩放时间，期间不自动收起
+  void getCurrentWindow().onResized(() => {
+    lastResizeAt = Date.now()
+    if (collapseTimer) {
+      window.clearTimeout(collapseTimer)
+      collapseTimer = undefined
+    }
+  }).then((fn) => (unlistenResize = fn))
   // 休眠/恢复后 30 秒定时器可能刚错过跨日，回来时立刻对一次表（本次更新修复项）
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return
@@ -172,6 +205,7 @@ onUnmounted(() => {
   unlisteners.forEach((unlisten) => unlisten())
   document.removeEventListener('mouseout', onMouseOut)
   document.removeEventListener('pointermove', onPointerMove)
+  unlistenResize?.()
 })
 
 // 到点提醒的轮询（R-03）：每分钟问一次；系统通知开着且不在勿扰时段就发一条；

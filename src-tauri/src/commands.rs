@@ -341,10 +341,23 @@ pub fn data_location(app: AppHandle) -> AppResult<DataLocation> {
 /// 更改数据位置：迁移数据到新目录（干净导出 + 附件/录音/备份），写指针，然后重启应用生效。
 #[tauri::command]
 pub async fn data_migrate_and_use(app: AppHandle, new_dir: String, db: State<'_, Db>) -> AppResult<String> {
-    let target = std::path::PathBuf::from(new_dir.trim());
-    if target.as_os_str().is_empty() {
+    let trimmed = new_dir.trim().to_string();
+    if trimmed.is_empty() {
         return Err(crate::error::AppError::Msg("目录不能为空".into()));
     }
+    data_migrate_to(app, db, std::path::PathBuf::from(trimmed)).await
+}
+
+/// 迁回默认位置（本次更新）：“用默认位置”用——迁移后清掉 datapath.txt 指针再重启。
+#[tauri::command]
+pub async fn data_use_default(app: AppHandle, db: State<'_, Db>) -> AppResult<String> {
+    // 迁回默认 AppData：迁移后清掉 datapath.txt 指针，再自动重启
+    let target = crate::datapath::app_data_pub(&app);
+    data_migrate_to(app, db, target).await
+}
+
+async fn data_migrate_to(app: AppHandle, db: State<'_, Db>, new_dir: std::path::PathBuf) -> AppResult<String> {
+    let target = new_dir;
     std::fs::create_dir_all(&target)?;
     // 1) 数据库干净导出（VACUUM INTO，避免拷 wal）
     // 先导出到临时名再换名：目标已有旧文件（或被占用）时不至于失败，也绝不碰原数据

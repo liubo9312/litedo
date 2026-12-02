@@ -90,6 +90,7 @@ pub fn run() {
             commands::lists_reorder,
             commands::fonts_list,
             commands::update_check,
+            commands::data_use_default,
             commands::data_dir,
             commands::data_location,
             commands::data_migrate_and_use,

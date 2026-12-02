@@ -10,8 +10,20 @@ const busy = ref(false)
 
 async function useDefault() {
   busy.value = true
-  await api.settings.patch({ dataLocAsked: true })
-  emit('done')
+  try {
+    // 之前选过其他盘（datapath.txt 有指针）时，“用默认位置”要真的迁回 C 盘 AppData：
+    // 迁移 → 标记已询问 → 清指针 → 自动重启。迁移命令的成功路径就是重启，不会走到后面。
+    const loc = await api.data.location()
+    if (loc.custom) {
+      await api.settings.patch({ dataLocAsked: true })
+      await api.data.useDefault()
+      return
+    }
+    await api.settings.patch({ dataLocAsked: true })
+    emit('done')
+  } catch (error) {
+    ui.notify(messageOf(error))
+  }
   busy.value = false
 }
 
@@ -56,8 +68,7 @@ async function chooseCustom() {
 }
 
 .dl-card {
-  width: 400px;
-  max-width: calc(100vw - 48px);
+  width: min(400px, calc(100vw - 32px));
   padding: 18px 20px;
   border-radius: calc(12px * var(--scale));
   background: var(--surface-panel);

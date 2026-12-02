@@ -448,6 +448,24 @@ ${picked}`,
   }
 }
 
+/** 迁回默认位置（AppData）：迁移 → 清指针 → 自动重启（本次更新） */
+async function useDefaultDataLocation() {
+  const ok = await ui.ask({
+    title: '用默认位置',
+    text: '把数据迁回系统默认目录（C 盘 AppData）并重启应用？',
+    confirmLabel: '迁移并重启',
+  })
+  if (!ok) return
+  busy.value = true
+  try {
+    await api.data.useDefault()
+    // 命令成功后应用会自动重启
+  } catch (error) {
+    busy.value = false
+    ui.notify(messageOf(error))
+  }
+}
+
 async function openRecordingsFolder() {
   const dir = await api.data.dir()
   await api.data.openPath(dir + '/recordings')
@@ -1013,6 +1031,7 @@ const DND_TIMES = Array.from({ length: 24 * 4 }, (_, i) => {
               <Icon name="info" :size="12" class="info" title="待办、便签、备份、附件和录音都保存在这个文件夹" />
             </div>
             <button class="pill-btn" @click="changeDataLocation">更改位置…</button>
+            <button v-if="dataCustom && !dataPortable" class="pill-btn" @click="useDefaultDataLocation">用默认位置</button>
             <p class="hint"><code class="path-code">{{ dataLocation || '读取中…' }}</code><template v-if="dataPortable">（便携模式：跟程序目录走）</template><template v-else-if="dataCustom">（用户自选）</template>。更改后会自动迁移数据并重启应用生效。</p>
           </div>
           <p class="sec">备份与迁移</p>

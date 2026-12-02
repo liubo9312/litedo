@@ -108,7 +108,7 @@ watch(step, () => nextTick(place))
 .ob-card {
   position: fixed;
   z-index: 2;
-  width: 320px;
+  width: min(320px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;
   gap: 8px;

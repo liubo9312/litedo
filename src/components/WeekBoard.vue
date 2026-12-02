@@ -63,6 +63,53 @@ async function load() {
   todos.value = await api.todos.range(start.value, end.value)
 }
 
+// ---- 同日拖拽排序（本次更新）：和主列表同一套约束，拖动只在该天内部生效 ----
+const dragId = ref<string | null>(null)
+const dropId = ref<string | null>(null)
+const dragDay = ref<string | null>(null)
+
+function dragStart(day: string, todo: Todo, event: DragEvent) {
+  if (todo.done) {
+    event.preventDefault()
+    return
+  }
+  dragId.value = todo.id
+  dragDay.value = day
+}
+
+function dragOver(event: DragEvent, day: string, todo: Todo) {
+  dropId.value = null
+  const drag = dragId.value ? todos.value.find((t) => t.id === dragId.value) : null
+  if (!drag || dragDay.value !== day || drag.id === todo.id || drag.pinned !== todo.pinned) return
+  if (todo.done) return
+  const mode = settings.current?.sortMode ?? 'added-desc'
+  if (mode === 'added-asc' && !drag.pinned) return
+  if (mode === 'priority' && drag.priority !== todo.priority) return
+  if (mode === 'due' && (drag.dueDate !== todo.dueDate || (drag.startTime ?? '') !== (todo.startTime ?? ''))) return
+  if (mode === 'deadline') {
+    const key = (t: Todo) => `${t.dueDate ?? ''}|${t.endTime || t.startTime || ''}`
+    if (key(drag) !== key(todo)) return
+  }
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dropId.value = todo.id
+}
+
+async function drop(day: string, todo: Todo) {
+  const id = dragId.value
+  const fromDay = dragDay.value
+  dragId.value = null
+  dropId.value = null
+  dragDay.value = null
+  if (!id || fromDay !== day || id === todo.id || todo.done) return
+  const ids = byDay(day).filter((t) => !t.done).map((t) => t.id)
+  const from = ids.indexOf(id)
+  const to = ids.indexOf(todo.id)
+  if (from < 0 || to < 0) return
+  ids.splice(to, 0, ...ids.splice(from, 1))
+  await ui.perform(() => api.todos.reorder(ids))
+}
+
 function shift(weeks: number) {
   anchor.value = addDays(anchor.value, weeks * 7)
 }
@@ -130,7 +177,18 @@ onUnmounted(() => {
         <button class="day-send" type="submit" :disabled="!newText.trim()"><Icon name="send" :size="14" /></button>
       </form>
       <div v-if="byDay(day).length" class="day-todos">
-        <TodoRow v-for="(t, index) in byDay(day)" :key="t.id" :todo="t" :number="String(index + 1)" />
+        <TodoRow
+          v-for="(t, index) in byDay(day)"
+          :key="t.id"
+          :todo="t"
+          :number="String(index + 1)"
+          :drop-before="dropId === t.id"
+          :dragging="dragId === t.id"
+          @dragstart="dragStart(day, t, $event)"
+          @dragover="dragOver($event, day, t)"
+          @drop="drop(day, t)"
+          @dragend="dragId = null; dropId = null; dragDay = null"
+        />
       </div>
       <p v-else class="day-empty">这一天没有安排</p>
     </section>
