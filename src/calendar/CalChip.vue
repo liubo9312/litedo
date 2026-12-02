@@ -25,16 +25,33 @@ function onDragStart(event: DragEvent) {
 /** 拖到同一天的另一条待办上（本次更新）：在该天内部调整先后顺序。
  *  dragover 阶段读不到 dataTransfer（恒为空），身份从 dragState 模块变量拿。 */
 function onChipDragOver(event: DragEvent) {
+  if (!props.day || props.todo.done) return
+  const types = event.dataTransfer?.types
+  if (!types || !types.includes('application/x-litedo-todo')) return
   const drag = draggingChip()
-  if (!drag || !props.day || drag.day !== props.day || props.todo.done) return
+  if (drag && drag.id === props.todo.id) {
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  if (drag && drag.day !== props.day) return
   event.preventDefault()
   event.stopPropagation()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
 function onChipDrop(event: DragEvent) {
-  const drag = draggingChip()
-  if (!drag || !props.day || drag.day !== props.day || drag.id === props.todo.id || props.todo.done) return
+  if (!props.day || props.todo.done) return
+  let drag = draggingChip()
+  if (!drag) {
+    try {
+      const raw = event.dataTransfer?.getData('application/x-litedo-todo')
+      if (raw) drag = JSON.parse(raw)
+    } catch {
+      return
+    }
+  }
+  if (!drag || drag.day !== props.day || drag.id === props.todo.id) return
   event.preventDefault()
   event.stopPropagation()
   void cal.reorderWithinDay(props.day, drag.id, props.todo.id)

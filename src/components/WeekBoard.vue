@@ -63,7 +63,7 @@ async function load() {
   todos.value = await api.todos.range(start.value, end.value)
 }
 
-// ---- 同日拖拽排序（本次更新）：和主列表同一套约束，拖动只在该天内部生效 ----
+// ---- 拖拽（本次更新）：同一天内 = 排序；拖到另一天 = 改期到那天 ----
 const dragId = ref<string | null>(null)
 const dropId = ref<string | null>(null)
 const dragDay = ref<string | null>(null)
@@ -82,9 +82,10 @@ function dragStart(day: string, todo: Todo, event: DragEvent) {
 function dragOver(event: DragEvent, day: string, todo: Todo) {
   dropId.value = null
   const drag = dragId.value ? todos.value.find((t) => t.id === dragId.value) : null
-  if (!drag || dragDay.value !== day || drag.pinned !== todo.pinned || todo.done) return
-  const self = drag.id === todo.id
-  if (!self) {
+  if (!drag || drag.pinned !== todo.pinned || todo.done) return
+  const self = drag.id === todo.id && dragDay.value === day
+  // 同一天：按当前排序方式的限制微调先后；跨天 = 改期到目标天（本次更新，不限制）
+  if (dragDay.value === day && !self) {
     const mode = settings.current?.sortMode ?? 'added-desc'
     if (mode === 'added-asc' && !drag.pinned) return
     if (mode === 'priority' && drag.priority !== todo.priority) return
@@ -106,13 +107,24 @@ async function drop(day: string, todo: Todo) {
   dragId.value = null
   dropId.value = null
   dragDay.value = null
-  if (!id || fromDay !== day || id === todo.id || todo.done) return
-  const ids = byDay(day).filter((t) => !t.done).map((t) => t.id)
-  const from = ids.indexOf(id)
-  const to = ids.indexOf(todo.id)
-  if (from < 0 || to < 0) return
-  ids.splice(to, 0, ...ids.splice(from, 1))
-  await ui.perform(() => api.todos.reorder(ids))
+  if (!id || todo.done) return
+  if (fromDay === day) {
+    // 同一天：调整先后顺序
+    if (id === todo.id) return
+    const ids = byDay(day).filter((t) => !t.done).map((t) => t.id)
+    const from = ids.indexOf(id)
+    const to = ids.indexOf(todo.id)
+    if (from < 0 || to < 0) return
+    ids.splice(to, 0, ...ids.splice(from, 1))
+    await ui.perform(() => api.todos.reorder(ids))
+  } else {
+    // 拖到另一天 = 改期到那天（本次更新）
+    await ui.perform(async () => {
+      await api.todos.update(id, { dueDate: day })
+      await load()
+    })
+    ui.notify(`已改期到 ${Number(day.slice(5, 7))}月${Number(day.slice(8, 10))}日`)
+  }
 }
 
 function shift(weeks: number) {

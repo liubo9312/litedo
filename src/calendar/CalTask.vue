@@ -21,16 +21,36 @@ const remindTime = () => timeOf(props.todo.remindAt)
 /** 拖到同一天的另一条待办上（本次更新）：在该天内部调整先后顺序。
  *  注意 dragover 阶段读不到 dataTransfer（恒为空），身份从 dragState 模块变量拿。 */
 function onChipDragOver(event: DragEvent) {
+  if (!props.day || props.todo.done) return
+  // dragover 阶段 getData() 恒为空（安全限制），但 types 可读：用它确认是本应用的待办拖动
+  const types = event.dataTransfer?.types
+  if (!types || !types.includes('application/x-litedo-todo')) return
   const drag = draggingChip()
-  if (!drag || !props.day || drag.day !== props.day || props.todo.done) return
+  if (drag && drag.id === props.todo.id) {
+    // 悬停在拖动的这条自己上：允许，不显禁用，落下去=无操作
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  if (drag && drag.day !== props.day) return // 跨天：不拦，交给格子改日期
   event.preventDefault()
   event.stopPropagation()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
 function onChipDrop(event: DragEvent) {
-  const drag = draggingChip()
-  if (!drag || !props.day || drag.day !== props.day || drag.id === props.todo.id || props.todo.done) return
+  if (!props.day || props.todo.done) return
+  // drop 阶段 dataTransfer 可读；优先模块变量，兜底解析
+  let drag = draggingChip()
+  if (!drag) {
+    try {
+      const raw = event.dataTransfer?.getData('application/x-litedo-todo')
+      if (raw) drag = JSON.parse(raw)
+    } catch {
+      return
+    }
+  }
+  if (!drag || drag.day !== props.day || drag.id === props.todo.id) return
   event.preventDefault()
   event.stopPropagation()
   void cal.reorderWithinDay(props.day, drag.id, props.todo.id)

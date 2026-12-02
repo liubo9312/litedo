@@ -82,9 +82,25 @@ const total = computed(() => notes.notes.filter((n) => !n.archived).length)
 const allCards = computed(() => [...visibleGroups.value.flatMap((g) => notesOf(g.id)), ...ungrouped.value])
 const allChecked = computed(() => allCards.value.length > 0 && allCards.value.every((n) => selected.value.has(n.id)))
 
+// 分组批量勾选（本次更新）：分组也能统一勾选，走「更多 → 删除」一起删
+const selectedGroups = ref<Set<string>>(new Set())
+const allGroupsChecked = computed(() => visibleGroups.value.length > 0 && visibleGroups.value.every((g) => selectedGroups.value.has(g.id)))
+
+function toggleGroupOne(id: string) {
+  const next = new Set(selectedGroups.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  selectedGroups.value = next
+}
+
 function toggleAll() {
-  if (allChecked.value) selected.value = new Set()
-  else selected.value = new Set(allCards.value.map((n) => n.id))
+  if (allChecked.value && allGroupsChecked.value) {
+    selected.value = new Set()
+    selectedGroups.value = new Set()
+  } else {
+    selected.value = new Set(allCards.value.map((n) => n.id))
+    selectedGroups.value = new Set(visibleGroups.value.map((g) => g.id))
+  }
 }
 
 function toggleOne(id: string) {
@@ -151,6 +167,35 @@ function openNoteMenu(event: MouseEvent, note: Note) {
 
 function closeNoteMenu(event: MouseEvent) {
   if (noteMenu.value && !(event.target as HTMLElement).closest('.lib-menu')) noteMenu.value = null
+  if (groupMenu.value && !(event.target as HTMLElement).closest('.lib-menu')) groupMenu.value = null
+}
+
+// ---- 分组右键菜单（本次更新）：生成侧边/整组侧边开关/删除 ----
+const groupMenu = ref<{ x: number; y: number; group: NoteGroup } | null>(null)
+
+function openGroupMenu(event: MouseEvent, group: NoteGroup) {
+  groupMenu.value = { x: Math.min(event.clientX, window.innerWidth - 180), y: event.clientY, group }
+}
+
+async function gmPin() {
+  const g = groupMenu.value?.group
+  groupMenu.value = null
+  if (!g) return
+  await pinGroup(g)
+}
+
+async function gmSide(show: boolean) {
+  const g = groupMenu.value?.group
+  groupMenu.value = null
+  if (!g) return
+  await setGroupSide(g, show)
+}
+
+async function gmDelete() {
+  const g = groupMenu.value?.group
+  groupMenu.value = null
+  if (!g) return
+  await deleteGroup(g)
 }
 
 async function nmPin() {
@@ -251,13 +296,21 @@ async function batchArchive() {
 }
 
 async function batchDelete() {
-  if (!selected.value.size) return ui.notify('请先勾选要删除的便签')
-  const answer = await ui.ask({ title: '删除便签', text: `删除选中的 ${selected.value.size} 张便签？可在回收站恢复。`, confirmLabel: '删除' })
-  if (!answer) return
+  // 本次更新：分组勾选也能统一删除（组内便签回到未分组，不丢数据）
+  const hasGroups = selectedGroups.value.size > 0
+  if (!selected.value.size && !hasGroups) return ui.notify('请先勾选要删除的便签或分组')
+  const parts: string[] = []
+  if (hasGroups) parts.push(`${selectedGroups.value.size} 个分组（组内便签回到未分组，不丢失）`)
+  if (selected.value.size) parts.push(`${selected.value.size} 张便签（可在回收站恢复）`)
+  const ok = await ui.ask({ title: '删除', text: `删除选中的 ${parts.join('，以及')}？`, confirmLabel: '删除' })
+  if (!ok) return
+  for (const gid of selectedGroups.value) await api.notes.groupDelete(gid)
   for (const id of selected.value) await api.notes.trash(id)
   selected.value = new Set()
+  selectedGroups.value = new Set()
   moreOpen.value = false
-  void reload()
+  await reload()
+  void notes.loadGroups()
 }
 
 async function removeArchived(note: Note) {
@@ -355,7 +408,8 @@ async function sideAll(show: boolean) {
       <template v-else>
       <template v-if="visibleGroups.length">
         <p class="sec">分组</p>
-        <div v-for="g in visibleGroups" :key="g.id" class="group-row">
+        <div v-for="g in visibleGroups" :key="g.id" class="group-row" @contextmenu.stop.prevent="openGroupMenu($event, g)">
+          <input type="checkbox" class="card-check gcheck" :checked="selectedGroups.has(g.id)" @change="toggleGroupOne(g.id)" @click.stop />
           <span class="gname enter" title="点击进入分组查看组内便签" @click.stop="enterGroup(g)"><span class="gic">📁</span>{{ g.name }}</span>
           <span class="gcount">{{ g.count }}</span>
           <button
@@ -389,6 +443,15 @@ async function sideAll(show: boolean) {
       </template>
 
       <!-- 分组内的便签（本次更新）不再直接罗列在首页：点分组行进入分组视图查看 -->
+    </div>
+
+    <!-- 分组右键菜单（本次更新） -->
+    <div v-if="groupMenu" class="lib-menu" :style="{ left: `${groupMenu.x}px`, top: `${groupMenu.y}px` }">
+      <button class="lib-menu-item" @click="gmPin">{{ groupMenu.group.pinned ? '从侧边收起页签' : '生成到侧边' }}</button>
+      <button class="lib-menu-item" @click="gmSide(true)">整组在侧边显示</button>
+      <button class="lib-menu-item" @click="gmSide(false)">整组从侧边收起</button>
+      <div class="menu-sep" />
+      <button class="lib-menu-item danger" @click="gmDelete">删除分组</button>
     </div>
 
     <!-- 便签卡右键菜单（本次更新） -->
@@ -672,6 +735,68 @@ async function sideAll(show: boolean) {
 .gdel:hover {
   background: var(--danger-tint);
   opacity: 1;
+}
+
+.group-row .gcheck {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
+/* 分组右键菜单（复用便签菜单样式类） */
+.lib-menu {
+  position: fixed;
+  z-index: 95;
+  min-width: 160px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-raised);
+  box-shadow: 0 10px 24px var(--shadow);
+}
+
+.lib-menu-item {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--text-1);
+  font-size: 12px;
+  text-align: left;
+}
+
+.lib-menu-item:hover {
+  background: var(--hover);
+}
+
+.lib-menu-item.danger {
+  color: var(--danger);
+}
+
+.lib-menu-item.danger:hover {
+  background: var(--danger-tint);
+}
+
+.lib-menu-item.cur {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.menu-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}
+
+.menu-hint {
+  margin: 2px 0 3px;
+  padding: 0 6px;
+  color: var(--text-3);
+  font-size: 10.5px;
 }
 
 /* 分组行进入分组视图（本次更新） */
