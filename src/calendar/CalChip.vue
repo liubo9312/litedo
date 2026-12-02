@@ -13,6 +13,43 @@ const props = defineProps<{ todo: Todo; day?: string }>()
 const cal = useCalendar()
 const ui = useUi()
 
+/** 拖动改期（同 CalTask 的 O-11）：放进身份和来源日期 */
+function onDragStart(event: DragEvent) {
+  event.dataTransfer?.setData('text/plain', JSON.stringify({ id: props.todo.id, day: props.day }))
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+}
+
+/** 拖到同一天的另一条待办上（本次更新）：在该天内部调整先后顺序 */
+function onChipDragOver(event: DragEvent) {
+  if (!props.day) return
+  const raw = event.dataTransfer?.getData('text/plain')
+  if (!raw) return
+  try {
+    const payload = JSON.parse(raw)
+    if (payload.day !== props.day || payload.id === props.todo.id || props.todo.done) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  } catch {
+    /* 拖的不是本应用的待办，交给格子 */
+  }
+}
+
+function onChipDrop(event: DragEvent) {
+  if (!props.day) return
+  const raw = event.dataTransfer?.getData('text/plain')
+  if (!raw) return
+  try {
+    const payload = JSON.parse(raw)
+    if (payload.day !== props.day || payload.id === props.todo.id || props.todo.done) return
+    event.preventDefault()
+    event.stopPropagation()
+    void cal.reorderWithinDay(props.day, payload.id, props.todo.id)
+  } catch {
+    /* 非本应用的拖动 */
+  }
+}
+
 const bg = computed(() => {
   const today = todayString()
   if (props.todo.done) return '#a8adb3'
@@ -28,7 +65,17 @@ const titleText = computed(() => `${props.todo.startTime ? `${props.todo.startTi
 </script>
 
 <template>
-  <div class="chip" :class="{ done: todo.done }" :style="{ background: bg }" :title="titleText" @click.stop="ui.openEditor(todo)">
+  <div
+    class="chip"
+    :class="{ done: todo.done }"
+    :style="{ background: bg }"
+    :title="titleText"
+    draggable="true"
+    @dragstart="onDragStart"
+    @dragover.stop="onChipDragOver"
+    @drop.stop="onChipDrop"
+    @click.stop="ui.openEditor(todo)"
+  >
     <button
       class="chip-circle"
       :class="{ checked: todo.done }"

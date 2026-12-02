@@ -117,6 +117,16 @@ export const useCalendar = defineStore('calendar', () => {
     return (byDay.value.get(day) ?? []).filter(matchesFilter)
   }
 
+  /** 同日拖拽排序（本次更新）：拖到同一天的另一条待办上，在该天内部调整先后 */
+  async function reorderWithinDay(day: string, dragId: string, targetId: string) {
+    const ids = tasksOf(day).filter((t) => !t.done).map((t) => t.id)
+    const from = ids.indexOf(dragId)
+    const to = ids.indexOf(targetId)
+    if (from < 0 || to < 0 || from === to) return
+    ids.splice(to, 0, ...ids.splice(from, 1))
+    await api.todos.reorder(ids)
+  }
+
   // ---- 筛选栏（和"显示日"是两个功能）：搜索 + 清单/状态/优先级/标签，全空 = 不筛 ----
   const filter = ref({
     search: '',
@@ -205,5 +215,5 @@ export const useCalendar = defineStore('calendar', () => {
     unlisten?.()
   }
 
-  return { mode, anchor, selected, counts, range, days, items, sortMode, displayMode, load, tasksOf, shift, goToday, setMode, toggleSelected, toggleDone, start, stop, filter, filterActive, setFilter, resetFilter }
+  return { mode, anchor, selected, counts, range, days, items, sortMode, displayMode, load, tasksOf, reorderWithinDay, shift, goToday, setMode, toggleSelected, toggleDone, start, stop, filter, filterActive, setFilter, resetFilter }
 })

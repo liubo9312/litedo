@@ -7,9 +7,11 @@ import { listen } from '@tauri-apps/api/event'
 import { api } from '../lib/api'
 import { addDays, addMonths, daysInMonth, monthEnd, monthStart, parseDate, todayString, weekdayIndex } from '../lib/date'
 import type { Todo } from '../types'
+import { useUi } from '../stores/ui'
 import Icon from './Icon.vue'
 import TodoRow from './TodoRow.vue'
 
+const ui = useUi()
 const anchor = ref(todayString())
 const selected = ref<string | null>(null)
 const collapsed = ref(false)
@@ -52,6 +54,42 @@ const shown = computed(() => (selected.value ? todosOfDay(selected.value) : todo
 
 async function load() {
   todos.value = await api.todos.range(first.value, last.value)
+}
+
+// ---- 拖拽排序（本次更新）：可见列表内手动调整先后（只允许未完成、同置顶状态之间拖）----
+const dragId = ref<string | null>(null)
+const dropId = ref<string | null>(null)
+
+function dragStart(todo: Todo, event: DragEvent) {
+  if (todo.done) {
+    event.preventDefault()
+    return
+  }
+  dragId.value = todo.id
+  event.dataTransfer?.setData('text/plain', todo.id)
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+}
+
+function dragOver(event: DragEvent, todo: Todo) {
+  dropId.value = null
+  const drag = dragId.value ? todos.value.find((t) => t.id === dragId.value) : null
+  if (!drag || drag.id === todo.id || drag.pinned !== todo.pinned || todo.done) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dropId.value = todo.id
+}
+
+async function drop(todo: Todo) {
+  const id = dragId.value
+  dragId.value = null
+  dropId.value = null
+  if (!id || id === todo.id || todo.done) return
+  const ids = shown.value.filter((t) => !t.done).map((t) => t.id)
+  const from = ids.indexOf(id)
+  const to = ids.indexOf(todo.id)
+  if (from < 0 || to < 0) return
+  ids.splice(to, 0, ...ids.splice(from, 1))
+  await ui.perform(() => api.todos.reorder(ids))
 }
 
 function shift(months: number) {
@@ -122,7 +160,18 @@ onUnmounted(() => {
     </div>
 
     <div class="list">
-      <TodoRow v-for="(t, index) in shown" :key="t.id" :todo="t" :number="String(index + 1)" />
+      <TodoRow
+        v-for="(t, index) in shown"
+        :key="t.id"
+        :todo="t"
+        :number="String(index + 1)"
+        :drop-before="dropId === t.id"
+        :dragging="dragId === t.id"
+        @dragstart="dragStart(t, $event)"
+        @dragover="dragOver($event, t)"
+        @drop="drop(t)"
+        @dragend="dragId = null; dropId = null"
+      />
       <p v-if="!shown.length" class="empty">这个范围没有待办</p>
     </div>
   </main>

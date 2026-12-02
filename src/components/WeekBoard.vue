@@ -75,6 +75,8 @@ function dragStart(day: string, todo: Todo, event: DragEvent) {
   }
   dragId.value = todo.id
   dragDay.value = day
+  event.dataTransfer?.setData('text/plain', todo.id)
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
 }
 
 function dragOver(event: DragEvent, day: string, todo: Todo) {

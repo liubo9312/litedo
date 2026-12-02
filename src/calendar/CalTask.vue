@@ -17,6 +17,37 @@ const ui = useUi()
 const priorityClass = (priority: number) => ['', 'high', 'medium', 'low'][priority] ?? ''
 const remindTime = () => timeOf(props.todo.remindAt)
 
+/** 拖到同一天的另一条待办上（本次更新）：在该天内部调整先后顺序 */
+function onChipDragOver(event: DragEvent) {
+  if (!props.day) return
+  const raw = event.dataTransfer?.getData('text/plain')
+  if (!raw) return
+  try {
+    const payload = JSON.parse(raw)
+    if (payload.day !== props.day || payload.id === props.todo.id || props.todo.done) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  } catch {
+    /* 拖的不是本应用的待办，交给格子 */
+  }
+}
+
+function onChipDrop(event: DragEvent) {
+  if (!props.day) return
+  const raw = event.dataTransfer?.getData('text/plain')
+  if (!raw) return
+  try {
+    const payload = JSON.parse(raw)
+    if (payload.day !== props.day || payload.id === props.todo.id || props.todo.done) return
+    event.preventDefault()
+    event.stopPropagation()
+    void cal.reorderWithinDay(props.day, payload.id, props.todo.id)
+  } catch {
+    /* 非本应用的拖动 */
+  }
+}
+
 /** 拖动改期（O-11）：把这条待办的身份和来源日期放进拖拽数据 */
 function onDragStart(event: DragEvent) {
   if (!props.day) {
@@ -52,6 +83,8 @@ const timeBelow = computed(() => {
     draggable="true"
     :title="remindTime() ? `${todo.title} · 提醒 ${remindTime()}` : todo.title"
     @dragstart="onDragStart"
+    @dragover.stop="onChipDragOver"
+    @drop.stop="onChipDrop"
     @dblclick.stop="ui.openEditor(todo)"
   >
     <button class="circle" :class="{ checked: todo.done }" :title="todo.done ? '标为未完成' : '标为已完成'" @click.stop="cal.toggleDone(todo)">
