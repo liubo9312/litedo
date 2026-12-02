@@ -1,0 +1,5 @@
+# pnpm 的设置。只允许 esbuild 运行安装脚本（它用来确认平台二进制已就位）；
+# vue-demi 的脚本只对 Vue 2 有用，这里不需要。
+allowBuilds:
+  esbuild: true
+  vue-demi: false

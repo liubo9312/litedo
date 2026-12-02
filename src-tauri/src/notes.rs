@@ -1,0 +1,410 @@
+//! 便签（L 组 / M 组 / N 组）：普通便签和时间轴便签的数据层。
+//! 普通便签正文是 HTML（contenteditable 编辑器产出）；时间轴便签的记录在 note_records 表。
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{fail, AppError, AppResult};
+use crate::timeutil::{new_id, now_stamp};
+
+pub const KIND_DOC: &str = "doc";
+pub const KIND_TIMELINE: &str = "timeline";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    /// doc 便签的 HTML 正文；timeline 便签为空（记录在 note_records）
+    pub content: String,
+    pub tags: Vec<String>,
+    pub pinned: bool,
+    pub topmost: bool,
+    pub deleted_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    /// 所属便签分组（便签库 N 组）；NULL = 未分组
+    pub group_id: Option<String>,
+    /// 是否在侧边页签栏显示
+    pub show_side: bool,
+    /// 是否已归档
+    pub archived: bool,
+    /// 附件元数据 JSON（L-17）：[{name, size}]
+    pub attachments: String,
+}
+
+/// 附件元数据（L-17）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AttachMeta {
+    pub name: String,
+    pub size: i64,
+}
+
+/// 便签分组（便签库 N 组）
+#[derive(serde::Serialize)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    /// 组内未删除、未归档的便签数
+    pub count: i64,
+    /// 是否已“生成到侧边”成为分组页签（本次更新）
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteRecord {
+    pub id: String,
+    pub note_id: String,
+    pub happened_at: String,
+    pub content: String,
+    pub remind_at: Option<String>,
+}
+
+fn map_note(row: &rusqlite::Row) -> rusqlite::Result<Note> {
+    let tag_ids: String = row.get("tag_ids")?;
+    Ok(Note {
+        id: row.get("id")?,
+        kind: row.get("kind")?,
+        title: row.get("title")?,
+        content: row.get("content")?,
+        tags: serde_json::from_str(&tag_ids).unwrap_or_default(),
+        pinned: row.get::<_, i64>("pinned")? != 0,
+        topmost: row.get::<_, i64>("topmost")? != 0,
+        deleted_at: row.get("deleted_at")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+        group_id: row.get("group_id")?,
+        show_side: row.get::<_, i64>("show_side")? != 0,
+        archived: row.get::<_, i64>("archived")? != 0,
+        attachments: row.get("attachments")?,
+    })
+}
+
+const NOTE_COLS: &str = "id, kind, title, content, tag_ids, pinned, topmost, deleted_at, created_at, updated_at, group_id, show_side, archived, attachments";
+
+/// 全部未删除便签，置顶在前、更新时间倒序。
+pub fn list(conn: &Connection) -> AppResult<Vec<Note>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {NOTE_COLS} FROM notes WHERE deleted_at IS NULL
+         ORDER BY pinned DESC,
+                  CASE WHEN pin_order IS NULL THEN 99999999 ELSE pin_order END ASC,
+                  updated_at DESC"
+    ))?;
+    let rows = stmt.query_map([], map_note)?;
+    let mut out: Vec<Note> = rows.collect::<Result<_, _>>()?;
+    for note in &mut out {
+        note.tags = load_tags(conn, &note.id)?;
+    }
+    Ok(out)
+}
+
+fn load_tags(conn: &Connection, note_id: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.name FROM note_tags nt JOIN tags t ON t.id = nt.tag_id
+         WHERE nt.note_id = ?1 ORDER BY nt.rowid",
+    )?;
+    let rows = stmt.query_map(params![note_id], |row| row.get::<_, String>(0))?;
+    Ok(rows.flatten().collect())
+}
+
+pub fn get(conn: &Connection, id: &str) -> AppResult<Option<Note>> {
+    let mut stmt = conn.prepare(&format!("SELECT {NOTE_COLS} FROM notes WHERE id = ?1"))?;
+    let mut rows = stmt.query_map(params![id], map_note)?;
+    match rows.next() {
+        Some(row) => {
+            let mut note = row?;
+            note.tags = load_tags(conn, &note.id)?;
+            Ok(Some(note))
+        }
+        None => Ok(None),
+    }
+}
+
+pub fn create(conn: &Connection, kind: &str, title: &str) -> AppResult<Note> {
+    if kind != KIND_DOC && kind != KIND_TIMELINE {
+        return fail("便签类型不对");
+    }
+    let now = now_stamp();
+    let id = new_id();
+    conn.execute(
+        "INSERT INTO notes (id, kind, title, content, tag_ids, pinned, pin_order, topmost, created_at, updated_at)
+         VALUES (?1, ?2, ?3, '', '[]', 0, (SELECT COALESCE(MAX(pin_order), 0) + 1 FROM notes), 0, ?4, ?4)",
+        params![id, kind, title, now],
+    )?;
+    get(conn, &id)?.ok_or_else(|| AppError::Msg("创建失败".into()))
+}
+
+/// 便签改动（L-04 自动保存）：标题、正文、置顶、独立窗口置顶。updated_at 总是刷新。
+pub fn update_note(conn: &Connection, id: &str, patch: NotePatch) -> AppResult<Note> {
+    let mut note = get(conn, id)?.ok_or_else(|| AppError::Msg("便签不存在".into()))?;
+    let now = now_stamp();
+    if let Some(title) = patch.title {
+        conn.execute("UPDATE notes SET title = ?1 WHERE id = ?2", params![title, id])?;
+    }
+    if let Some(content) = &patch.content {
+        conn.execute("UPDATE notes SET content = ?1 WHERE id = ?2", params![content, id])?;
+    }
+    if let Some(pinned) = patch.pinned {
+        conn.execute("UPDATE notes SET pinned = ?1 WHERE id = ?2", params![pinned as i64, id])?;
+    }
+    if let Some(topmost) = patch.topmost {
+        conn.execute("UPDATE notes SET topmost = ?1 WHERE id = ?2", params![topmost as i64, id])?;
+    }
+    conn.execute("UPDATE notes SET updated_at = ?1 WHERE id = ?2", params![now, id])?;
+    note.updated_at = now;
+    Ok(note)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotePatch {
+    pub title: Option<String>,
+    pub content: Option<String>,
+    pub pinned: Option<bool>,
+    pub topmost: Option<bool>,
+}
+
+/// 移到回收站 / 恢复 / 彻底删除
+pub fn trash(conn: &Connection, id: &str) -> AppResult<()> {
+    let now = now_stamp();
+    conn.execute("UPDATE notes SET deleted_at = ?1 WHERE id = ?2", params![now, id])?;
+    Ok(())
+}
+
+pub fn restore(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("UPDATE notes SET deleted_at = NULL WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+pub fn purge(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
+    conn.execute("DELETE FROM note_records WHERE note_id = ?1", params![id])?;
+    conn.execute("DELETE FROM note_tags WHERE note_id = ?1", params![id])?;
+    Ok(())
+}
+
+// ---- 时间轴便签的记录（M 组） ----
+
+pub fn list_records(conn: &Connection, note_id: &str) -> AppResult<Vec<NoteRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, note_id, happened_at, content, remind_at FROM note_records
+         WHERE note_id = ?1 ORDER BY happened_at DESC, created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![note_id], |row| {
+        Ok(NoteRecord {
+            id: row.get("id")?,
+            note_id: row.get("note_id")?,
+            happened_at: row.get("happened_at")?,
+            content: row.get("content")?,
+            remind_at: row.get("remind_at")?,
+        })
+    })?;
+    Ok(rows.flatten().collect())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordInput {
+    pub happened_at: String,
+    pub content: String,
+    pub remind_at: Option<String>,
+}
+
+pub fn add_record(conn: &Connection, note_id: &str, input: &RecordInput) -> AppResult<NoteRecord> {
+    let note = get(conn, note_id)?.ok_or_else(|| AppError::Msg("便签不存在".into()))?;
+    if note.kind != KIND_TIMELINE {
+        return fail("只有时间轴便签能添加记录");
+    }
+    let id = new_id();
+    let now = now_stamp();
+    conn.execute(
+        "INSERT INTO note_records (id, note_id, happened_at, content, remind_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, note_id, input.happened_at, input.content, input.remind_at, now],
+    )?;
+    conn.execute("UPDATE notes SET updated_at = ?1 WHERE id = ?2", params![now, note_id])?;
+    let mut stmt = conn.prepare("SELECT id, note_id, happened_at, content, remind_at FROM note_records WHERE id = ?1")?;
+    let rec = stmt
+        .query_row(params![id], |row| {
+            Ok(NoteRecord {
+                id: row.get("id")?,
+                note_id: row.get("note_id")?,
+                happened_at: row.get("happened_at")?,
+                content: row.get("content")?,
+                remind_at: row.get("remind_at")?,
+            })
+        })
+        .map_err(|_| AppError::Msg("保存失败".into()))?;
+    Ok(rec)
+}
+
+pub fn update_record(conn: &Connection, note_id: &str, record_id: &str, input: &RecordInput) -> AppResult<()> {
+    conn.execute(
+        "UPDATE note_records SET happened_at = ?1, content = ?2, remind_at = ?3 WHERE id = ?4 AND note_id = ?5",
+        params![input.happened_at, input.content, input.remind_at, record_id, note_id],
+    )?;
+    Ok(())
+}
+
+pub fn delete_record(conn: &Connection, note_id: &str, record_id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM note_records WHERE id = ?1 AND note_id = ?2", params![record_id, note_id])?;
+    Ok(())
+}
+
+/// 拖动排序（便签页签）：按传入的先后写 pin_order。
+pub fn reorder(conn: &Connection, ids: &[String]) -> AppResult<()> {
+    for (index, id) in ids.iter().enumerate() {
+        conn.execute(
+            "UPDATE notes SET pin_order = ?1 WHERE id = ?2",
+            params![(index + 1) as i64, id],
+        )?;
+    }
+    Ok(())
+}
+
+/// 便签标签（L-21）
+pub fn set_tags(conn: &Connection, note_id: &str, tag_ids: &[String]) -> AppResult<()> {
+    conn.execute("DELETE FROM note_tags WHERE note_id = ?1", params![note_id])?;
+    for tag_id in tag_ids {
+        conn.execute(
+            "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
+            params![note_id, tag_id],
+        )?;
+    }
+    Ok(())
+}
+
+
+// ---- 便签库（N 组）：分组、侧边显示、归档 ----
+
+pub fn groups_list(conn: &Connection) -> AppResult<Vec<Group>> {
+    let mut stmt = conn.prepare("SELECT id, name, sort_order, created_at, pinned FROM note_groups ORDER BY sort_order ASC, created_at ASC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Group {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            count: 0,
+            pinned: row.get::<_, i64>("pinned")? != 0,
+        })
+    })?;
+    let mut out: Vec<Group> = rows.collect::<Result<_, _>>()?;
+    // 每组的便签数（未删除、未归档）
+    let counts: Vec<(Option<String>, i64)> = {
+        let mut stmt = conn.prepare("SELECT group_id, COUNT(*) FROM notes WHERE deleted_at IS NULL AND archived = 0 GROUP BY group_id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for g in &mut out {
+        g.count = counts.iter().find(|(gid, _)| *gid == Some(g.id.clone())).map(|(_, c)| *c).unwrap_or(0) as i64;
+    }
+    Ok(out)
+}
+
+pub fn group_create(conn: &Connection, name: &str) -> AppResult<Group> {
+    let id = new_id();
+    conn.execute(
+        "INSERT INTO note_groups (id, name, sort_order, created_at) VALUES (?1, ?2, (SELECT COALESCE(MAX(sort_order),0)+1 FROM note_groups), ?3)",
+        params![id, name, now_stamp()],
+    )?;
+    Ok(Group { id, name: name.to_string(), count: 0, pinned: false })
+}
+
+pub fn group_rename(conn: &Connection, id: &str, name: &str) -> AppResult<()> {
+    conn.execute("UPDATE note_groups SET name = ?1 WHERE id = ?2", params![name, id])?;
+    Ok(())
+}
+
+/// 分组“生成到侧边”/从侧边收起（本次更新）：分组作为整块出现在页签栏
+pub fn group_set_pinned(conn: &Connection, id: &str, pinned: bool) -> AppResult<()> {
+    conn.execute("UPDATE note_groups SET pinned = ?1 WHERE id = ?2", params![pinned as i64, id])?;
+    Ok(())
+}
+
+/// 删分组：组内便签回到未分组，不删便签
+pub fn group_delete(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("UPDATE notes SET group_id = NULL WHERE group_id = ?1", params![id])?;
+    conn.execute("DELETE FROM note_groups WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+pub fn set_group(conn: &Connection, id: &str, group_id: Option<&str>) -> AppResult<()> {
+    conn.execute("UPDATE notes SET group_id = ?1 WHERE id = ?2", params![group_id, id])?;
+    Ok(())
+}
+
+pub fn set_side(conn: &Connection, id: &str, show: bool) -> AppResult<()> {
+    conn.execute("UPDATE notes SET show_side = ?1 WHERE id = ?2", params![show as i64, id])?;
+    Ok(())
+}
+
+pub fn set_archived(conn: &Connection, id: &str, archived: bool) -> AppResult<()> {
+    conn.execute("UPDATE notes SET archived = ?1 WHERE id = ?2", params![archived as i64, id])?;
+    Ok(())
+}
+
+/// 侧边全部显示/收起
+pub fn set_side_all(conn: &Connection, show: bool) -> AppResult<()> {
+    conn.execute("UPDATE notes SET show_side = ?1 WHERE deleted_at IS NULL", params![show as i64])?;
+    Ok(())
+}
+
+
+// ---- L-22 本地历史（每张便签保留最近 48 个版本）----
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: i64,
+    pub created_at: String,
+    pub content: String,
+}
+
+pub fn history_add(conn: &Connection, note_id: &str, content: &str) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO note_history (note_id, content, created_at) VALUES (?1, ?2, ?3)",
+        params![note_id, content, now_stamp()],
+    )?;
+    // 只保留最近 48 个
+    conn.execute(
+        "DELETE FROM note_history WHERE note_id = ?1 AND id NOT IN
+         (SELECT id FROM note_history WHERE note_id = ?1 ORDER BY id DESC LIMIT 48)",
+        params![note_id],
+    )?;
+    Ok(())
+}
+
+pub fn history_list(conn: &Connection, note_id: &str) -> AppResult<Vec<HistoryEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, created_at, content FROM note_history WHERE note_id = ?1 ORDER BY id DESC LIMIT 48",
+    )?;
+    let rows = stmt.query_map(params![note_id], |row| {
+        Ok(HistoryEntry { id: row.get("id")?, created_at: row.get("created_at")?, content: row.get("content")? })
+    })?;
+    Ok(rows.flatten().collect())
+}
+
+pub fn history_restore(conn: &Connection, note_id: &str, hist_id: i64) -> AppResult<()> {
+    let content: String = conn
+        .query_row("SELECT content FROM note_history WHERE id = ?1 AND note_id = ?2", params![hist_id, note_id], |r| r.get(0))
+        .map_err(|_| AppError::Msg("历史版本不存在".into()))?;
+    conn.execute(
+        "UPDATE notes SET content = ?1, updated_at = ?2 WHERE id = ?3",
+        params![content, now_stamp(), note_id],
+    )?;
+    Ok(())
+}
+
+/// 附件元数据 JSON 列的读写
+pub fn attachments_of(conn: &Connection, note_id: &str) -> AppResult<Vec<AttachMeta>> {
+    let json: String = conn
+        .query_row("SELECT attachments FROM notes WHERE id = ?1", params![note_id], |r| r.get(0))
+        .map_err(|_| AppError::Msg("便签不存在".into()))?;
+    Ok(serde_json::from_str(&json).unwrap_or_default())
+}
+
+pub fn attachments_set(conn: &Connection, note_id: &str, list: &[AttachMeta]) -> AppResult<()> {
+    let json = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
+    conn.execute("UPDATE notes SET attachments = ?1 WHERE id = ?2", params![json, note_id])?;
+    Ok(())
+}

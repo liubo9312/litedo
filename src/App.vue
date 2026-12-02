@@ -1,0 +1,421 @@
+<script setup lang="ts">
+// 主面板。窗口是透明的，里面是页签栏和面板两块。
+// 窗口比面板大一圈：顶部、底部、右侧各留一点空白（同原版），面板向上顶到窗口顶部。
+// 页签栏在哪一侧跟着贴边方式走，是透的；面板有自己的底色、圆角和描边。
+//
+// 贴边收起（A-06 到 A-11）：
+// “保留页签”时窗口缩到只剩页签栏，界面仍按展开时的大小排版；鼠标移进来就展开。
+// “完全隐藏”时窗口整个藏起来，屏幕边缘留一条感应条（SentinelApp.vue）。
+// 开着自动收起、并且面板贴在所选的屏幕边缘上时，鼠标离开并且没有正在输入或弹窗，就收起。
+
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { api, messageOf } from './lib/api'
+import CompletionAnim from './components/CompletionAnim.vue'
+import Onboarding from './components/Onboarding.vue'
+import DataLocAsk from './components/DataLocAsk.vue'
+import { playRemindSound } from './lib/remindSound'
+import { dateLabel, todayString } from './lib/date'
+import { useCollections } from './stores/collections'
+import { useDock } from './stores/dock'
+import { useSettings } from './stores/settings'
+import { useUi } from './stores/ui'
+import { useTodos } from './stores/todos'
+import ContextMenu from './components/ContextMenu.vue'
+import QuadrantView from './components/QuadrantView.vue'
+import ConfirmDialog from './components/ConfirmDialog.vue'
+import MainNav from './components/MainNav.vue'
+import OverdueAskDialog from './components/OverdueAskDialog.vue'
+import MonthBoard from './components/MonthBoard.vue'
+import QuickAdd from './components/QuickAdd.vue'
+import NoteDocument from './components/NoteDocument.vue'
+import NoteLibrary from './components/NoteLibrary.vue'
+import NoteGroupView from './components/NoteGroupView.vue'
+import SideRail from './components/SideRail.vue'
+import TodoEditDialog from './components/TodoEditDialog.vue'
+import Toast from './components/Toast.vue'
+import TopBar from './components/TopBar.vue'
+import TodoList from './components/TodoList.vue'
+import TrashView from './components/TrashView.vue'
+import WeekBoard from './components/WeekBoard.vue'
+
+const settings = useSettings()
+const todos = useTodos()
+const settingsLoaded = ref(false)
+const collections = useCollections()
+const dock = useDock()
+const ui = useUi()
+
+const ready = ref(false)
+const failure = ref('')
+const date = ref(dateLabel())
+/** 逾期任务的“每天询问”弹窗（F-06） */
+const overdueAsk = ref(false)
+let askTimer: number | undefined
+let clock: number | undefined
+let collapseTimer: number | undefined
+const unlisteners: UnlistenFn[] = []
+
+/** 没有正在处理的输入或弹窗，才可以自动收起 */
+function idle(): boolean {
+  if (document.querySelector('.popover, .menu, .dialog, .list-dialog')) return false
+  const active = document.activeElement
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
+    return active.value.trim() === ''
+  }
+  return true
+}
+
+// relatedTarget 为空，说明鼠标离开了整个窗口
+function onMouseOut(event: MouseEvent) {
+  if (event.relatedTarget || collapseTimer) return
+  if (!settings.current?.autoCollapse || !dock.docked || dock.collapsed) return
+  collapseTimer = window.setTimeout(() => {
+    collapseTimer = undefined
+    if (idle()) dock.collapse()
+  }, 260)
+}
+
+function onPointerMove() {
+  if (collapseTimer) {
+    window.clearTimeout(collapseTimer)
+    collapseTimer = undefined
+  }
+  dock.expandOnHover()
+}
+
+onMounted(async () => {
+  window.addEventListener('keydown', onAppKeydown)
+  try {
+    await Promise.all([settings.load(), collections.load(), dock.load()])
+  settingsLoaded.value = true
+    await todos.load()
+    ready.value = true
+  } catch (error) {
+    failure.value = messageOf(error)
+  }
+  // 跨过零点后换日期，并重新取“今天”的待办
+  clock = window.setInterval(() => {
+    const label = dateLabel()
+    if (label !== date.value) {
+      date.value = label
+      if (ready.value) todos.load()
+    }
+  }, 30_000)
+  if (!ready.value) return
+  // 数据库异常恢复的说明（W-05）：启动时后端写了标记文件，这里读出来弹提示
+  void api.data.consumeRecoveryNotice().then((message) => {
+    if (message) ui.notify(message)
+  })
+  // 日历窗口里改了待办，这里跟着刷新
+  unlisteners.push(await listen('todos-changed', () => todos.load()))
+  // 全局快捷键"打开快速添加"（S 组）：面板已显示，把光标放进输入框
+  unlisteners.push(
+    await listen('focus-quick-add', () => {
+      const input = document.querySelector<HTMLElement>('.composer .input')
+      input?.focus()
+    }),
+  )
+  document.addEventListener('mouseout', onMouseOut)
+  document.addEventListener('pointermove', onPointerMove)
+  // 休眠/恢复后 30 秒定时器可能刚错过跨日，回来时立刻对一次表（本次更新修复项）
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return
+    const label = dateLabel()
+    if (label !== date.value) {
+      date.value = label
+      if (ready.value) todos.load()
+    }
+  })
+  scheduleOverdueAsk()
+  reminderTimer = window.setInterval(reminderTick, 60_000)
+  void reminderTick()
+})
+
+/**
+ * “每天询问”（F-06）：打开面板时每天弹一次，问完（或关掉）当天不再问，重开软件也一样。
+ * 有其他提醒或弹窗时会稍后再问。
+ */
+function scheduleOverdueAsk() {
+  window.clearTimeout(askTimer)
+  askTimer = window.setTimeout(async () => {
+    const current = settings.current
+    if (!current || current.overdueMode !== 'ask') return
+    const today = todayString()
+    if (current.overdueAskedOn === today) return
+    // 别的弹窗或弹层开着就稍后再问
+    if (document.querySelector('.dialog, .popover, .menu, .list-dialog')) {
+      askTimer = window.setTimeout(scheduleOverdueAsk, 4000)
+      return
+    }
+    const tasks = await api.todos.overdueAsk()
+    if (!tasks.length) return
+    // 弹出来就算问过了：关掉后当天不再问
+    await settings.patch({ overdueAskedOn: today })
+    overdueAsk.value = true
+  }, 1200)
+}
+
+async function closeOverdueAsk() {
+  overdueAsk.value = false
+  await todos.load()
+}
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onAppKeydown)
+  window.clearInterval(clock)
+  window.clearTimeout(collapseTimer)
+  window.clearTimeout(askTimer)
+  window.clearInterval(reminderTimer)
+  unlisteners.forEach((unlisten) => unlisten())
+  document.removeEventListener('mouseout', onMouseOut)
+  document.removeEventListener('pointermove', onPointerMove)
+})
+
+// 到点提醒的轮询（R-03）：每分钟问一次；系统通知开着且不在勿扰时段就发一条；
+// 角标数字跟着待处理提醒数走。本轮会话里发过的不再重复发。
+const notifiedReminders = new Set<string>()
+let reminderTimer: number | undefined
+
+function inDnd(now: Date, start: string, end: string): boolean {
+  const minutes = now.getHours() * 60 + now.getMinutes()
+  const toMinutes = (t: string) => {
+    const [h, m] = t.split(':').map(Number)
+    return (h || 0) * 60 + (m || 0)
+  }
+  const s = toMinutes(start)
+  const e = toMinutes(end)
+  return s <= e ? minutes >= s && minutes < e : minutes >= s || minutes < e
+}
+
+async function reminderTick() {
+  try {
+    const due = await invokeListReminders()
+    const cfg = settings.current
+    ui.badge = due.length
+    if (!cfg?.notifySystem || !due.length) return
+    const now = new Date()
+    if (inDnd(now, cfg.dndStart ?? '22:00', cfg.dndEnd ?? '08:00')) return
+    // 补发（I-05）：只补当天的，往日的不发通知
+    const today = new Date().toISOString().slice(0, 10)
+    const fresh = due.filter((t) => !notifiedReminders.has(t.id) && (t.remindAt ?? '').slice(0, 10) === today)
+    if (!fresh.length) return
+    const { isPermissionGranted, requestPermission, sendNotification } = await import('@tauri-apps/plugin-notification')
+    let granted = await isPermissionGranted()
+    if (!granted) granted = (await requestPermission()) === 'granted'
+    if (!granted) return
+    for (const t of fresh) {
+      notifiedReminders.add(t.id)
+      sendNotification({ title: 'LiteDo 提醒', body: t.title })
+      playRemindSound(settings.current?.remindSound || 'ring-default')
+    }
+  } catch {
+    // 取不到就下轮再试
+  }
+}
+
+// 应用内快捷键（输入框/富文本区域不接管）：n 新建、/ 聚焦输入、1/2/3/4 切视图、t 回今天、c 日历、q 检索导出
+function isTypingTarget(el: EventTarget | null): boolean {
+  const t = el as HTMLElement | null
+  if (!t) return false
+  const tag = t.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable
+}
+
+function onAppKeydown(event: KeyboardEvent) {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+  if (isTypingTarget(event.target)) return
+  const key = event.key
+  if (key === 'n' || key === 'N' || key === '/') {
+    event.preventDefault()
+    document.querySelector('.quickadd .input')?.focus()
+    return
+  }
+  const viewKeys: Record<string, 'today' | 'week' | 'month' | 'unscheduled'> = { '1': 'today', '2': 'week', '3': 'month', '4': 'unscheduled' }
+  if (viewKeys[key]) {
+    event.preventDefault()
+    todos.open(viewKeys[key])
+    return
+  }
+  if (key === 't' || key === 'T') {
+    event.preventDefault()
+    todos.open('today')
+    return
+  }
+  if (key === 'c' || key === 'C') {
+    event.preventDefault()
+    void api.calendar.toggle()
+    return
+  }
+  if (key === 'q' || key === 'Q') {
+    event.preventDefault()
+    void api.searchExport.open()
+  }
+}
+
+function invokeListReminders() {
+  return api.todos.remindersDue()
+}
+
+// rail-加上页签栏的位置（左、右、顶）；收起时留白都归零；贴住屏幕边缘时靠边的那一侧不留白
+const shellClass = computed(() => [
+  `rail-${dock.railPosition}`,
+  { collapsed: dock.collapsed, 'at-edge': dock.docked },
+])
+</script>
+
+<template>
+  <div v-if="failure" class="startup-error">
+    <p>LiteDo 启动时遇到问题：</p>
+    <p>{{ failure }}</p>
+  </div>
+
+  <div v-else v-cloak class="shell" :class="shellClass" :style="dock.shellStyle">
+    <SideRail class="rail" :side="dock.railPosition" :floating="!dock.docked" />
+
+    <section class="panel">
+      <TopBar :date="date" />
+      <div class="content">
+        <template v-if="ui.noteId">
+          <NoteDocument :note-id="ui.noteId" @close="ui.noteId = null" @open-window="api.notes.openWindow(ui.noteId!)" />
+        </template>
+        <template v-else-if="ui.library">
+          <NoteLibrary />
+        </template>
+        <template v-else-if="ui.groupId">
+          <NoteGroupView :group-id="ui.groupId" />
+        </template>
+        <template v-else>
+        <MainNav v-if="todos.view !== 'quadrant'" />
+        <QuadrantView v-if="todos.view === 'quadrant'" />
+        <template v-else-if="todos.view === 'trash'">
+          <TrashView />
+        </template>
+        <WeekBoard v-else-if="todos.view === 'week'" />
+        <MonthBoard v-else-if="todos.view === 'month'" />
+        <template v-else>
+          <QuickAdd v-if="ready" />
+          <TodoList />
+        </template>
+        </template>
+      </div>
+    </section>
+  </div>
+
+  <ContextMenu />
+  <ConfirmDialog />
+  <TodoEditDialog v-if="ui.editor" :todo="ui.editor.todo" :parent-id="ui.editor.parentId" @close="ui.closeEditor()" />
+  <OverdueAskDialog v-if="overdueAsk" @close="closeOverdueAsk" />
+  <CompletionAnim v-if="ui.completion" :anim="settings.current?.completionAnim || 'cat'" :todo-id="ui.completion.todoId" @done="ui.completion = null" />
+  <Onboarding v-if="settingsLoaded && settings.current && !settings.current.onboarded" @done="ui.perform(() => settings.patch({ onboarded: true }))" />
+  <DataLocAsk v-if="settingsLoaded && settings.current?.onboarded && !settings.current.dataLocAsked" @done="ui.perform(() => settings.patch({ dataLocAsked: true }))" />
+  <Toast />
+</template>
+
+<style scoped>
+/* 外壳：窗口比面板大一圈。顶部留 8、底部留 8、右侧留 3 像素（同原版），
+   面板和页签栏向上顶到窗口顶部。收起后这些留白都是 0。 */
+.shell {
+  --win-top: calc(8px * var(--scale));
+  --win-right: calc(3px * var(--scale));
+  --win-bottom: calc(8px * var(--scale));
+  display: grid;
+  height: 100%;
+  padding: var(--win-top) var(--win-right) var(--win-bottom) 0;
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+}
+
+/* 贴右边缘（页签栏在面板左边）：面板贴住屏幕右边缘时，右侧不留白 */
+.shell.rail-left.at-edge {
+  --win-right: 0px;
+}
+
+/* 贴左边缘：页签栏在面板右边，两列对调 */
+.shell.rail-right {
+  grid-template-columns: minmax(0, 1fr) var(--rail-w);
+}
+
+/* 贴顶边缘：页签栏横着排在面板上方，窗口的顶部和右侧不留白 */
+.shell.rail-top {
+  --win-top: 0px;
+  --win-right: 0px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--rail-h) minmax(0, 1fr);
+}
+
+.shell.collapsed {
+  --win-top: 0px;
+  --win-right: 0px;
+  --win-bottom: 0px;
+}
+
+/* 行和列都写死。只写列的话，页签栏在右侧时网格会自动把面板排到下一行。 */
+.rail {
+  grid-column: 1;
+  grid-row: 1;
+  min-height: 0;
+}
+
+.shell.rail-right .rail {
+  grid-column: 2;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  /* 向上顶到窗口顶部，多出来的这一段刷标题栏的底色 */
+  margin-top: calc(-1 * var(--win-top));
+  height: calc(100% + var(--win-top));
+  padding-top: var(--win-top);
+  /* 描边颜色半透明时会换（见 base.css 的 --panel-border） */
+  border: 1px solid var(--panel-border);
+  border-radius: var(--r-panel);
+  /* 按圆角裁切。它会把下面这圈阴影裁掉，原版也是这样写的 */
+  clip-path: inset(0 round var(--r-panel));
+  box-shadow: 0 calc(6px * var(--scale)) calc(18px * var(--scale)) var(--shadow);
+  background: linear-gradient(
+    to bottom,
+    var(--surface-title) 0 calc(var(--topbar-h) + var(--win-top)),
+    var(--surface-panel) 0
+  );
+}
+
+.shell.rail-right .panel {
+  grid-column: 1;
+}
+
+/* 贴顶时面板在页签栏下面，不再向上顶 */
+.shell.rail-top .panel {
+  grid-column: 1;
+  grid-row: 2;
+  margin-top: 0;
+  height: 100%;
+  padding-top: 0;
+}
+
+/* 收起时面板在窗口外面，别让它响应鼠标 */
+.shell.collapsed .panel {
+  visibility: hidden;
+}
+
+.content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.startup-error {
+  padding: 24px;
+  color: var(--text-1);
+  background: var(--surface-panel);
+  border-radius: var(--r-panel);
+  -webkit-user-select: text;
+  user-select: text;
+}
+</style>

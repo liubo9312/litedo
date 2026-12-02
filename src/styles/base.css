@@ -1,0 +1,224 @@
+/* 全局样式：尺寸、表面色和几个通用规则。各皮肤自己的颜色在 lib/skins.ts 里，运行时写到根元素上。
+   尺寸取自原版的实际值（见 docs 里的对照记录）。 */
+
+:root {
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  /* 本机字体（Q-05）：设置里选了字体就盖住上面的默认栈；只管待办和便签正文，由正文处引用 */
+  --app-font: var(--font-ui);
+
+  /* 十类文字的自定义颜色（Q-06），设置里落变量；默认值就是各处现在用的颜色， unset 时外观不变 */
+  --fc-tab: var(--rail-label);
+  --fc-nav: var(--text-2);
+  --fc-todo-title: var(--text-1);
+  --fc-todo-detail: var(--text-3);
+  --fc-date: var(--text-2);
+  --fc-note-title: var(--text-1);
+  --fc-note-detail: var(--text-3);
+  --fc-done: var(--completed-text);
+  --fc-ui-title: var(--text-3);
+  --fc-hint: var(--text-3);
+
+  /* 界面字号缩放，1 对应 13 号正文 */
+  --scale: 1;
+  --body-scale: 1;
+  --fs: calc(13px * var(--scale));
+  --fs-meta: calc(10.5px * var(--scale));
+
+  /* 不透明度：面板和日历各自设置自己的值，0 到 1 */
+  --panel-opacity: 1;
+
+  /* 由皮肤的基础色算出来的颜色 */
+  --tint-10: color-mix(in srgb, var(--accent) 10%, transparent);
+  --tint-11: color-mix(in srgb, var(--accent) 11%, transparent);
+  --tint-16: color-mix(in srgb, var(--accent) 16%, transparent);
+  --tint-26: color-mix(in srgb, var(--accent) 26%, transparent);
+  --tint-34: color-mix(in srgb, var(--accent) 34%, transparent);
+  --danger-tint: color-mix(in srgb, var(--danger) 14%, transparent);
+  --hover: color-mix(in srgb, var(--text-1) 6%, transparent);
+  --hover-strong: color-mix(in srgb, var(--text-1) 7%, transparent);
+  --completed-check: color-mix(in srgb, var(--text-3) 76%, var(--line-strong));
+  --completed-text: color-mix(in srgb, var(--text-2) 74%, var(--panel));
+  --completed-meta: color-mix(in srgb, var(--text-3) 78%, var(--panel));
+  --capsule-fill: color-mix(in srgb, var(--capsule-ink) 10%, var(--input));
+  --capsule-fill-strong: color-mix(in srgb, var(--capsule-ink) 26%, var(--input));
+  --capsule-border: color-mix(in srgb, var(--capsule-ink) 40%, var(--line));
+  --input-border: color-mix(in srgb, var(--accent) 26%, var(--line));
+
+  /* 表面色：跟着不透明度变透。窗口是透明的，所以透出来的就是桌面 */
+  --surface-panel: color-mix(in srgb, var(--panel) calc(var(--panel-opacity) * 100%), transparent);
+  --surface-title: color-mix(in srgb, var(--subtle) calc(var(--panel-opacity) * 100%), transparent);
+  --surface-muted: color-mix(in srgb, var(--muted) calc(var(--panel-opacity) * 100%), transparent);
+  --surface-input: color-mix(in srgb, var(--input) calc(var(--panel-opacity) * 100%), transparent);
+  /* 浮层不能跟着变得太透，不然看不清 */
+  --surface-raised: color-mix(in srgb, var(--raised) calc(max(var(--panel-opacity), 0.92) * 100%), transparent);
+  /* 侧栏页签的颜色：底“主色 20% 混面板色”，悬浮“主色 26% 混标题底色”，
+     字“主色 55% 混正文色”，＋的底“主色 16% 混面板色”。
+     个别皮肤自己指定这几项（海盐蓝、极简清爽，见 lib/skins.ts）。 */
+  /* 页签栏不受面板透明度影响（用户要求，原版会跟着淡出）：始终不透明，任何透明度下都保持清晰 */
+  --rail-opacity: 1;
+  --rail-surface: color-mix(in srgb, var(--accent) 20%, var(--panel));
+  --rail-hover: color-mix(in srgb, var(--accent) 26%, var(--subtle));
+  --rail-add-surface: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  --rail-label: color-mix(in srgb, var(--accent) 55%, var(--skin-text-1));
+  --rail-label-hover: var(--rail-label);
+  /* 输入框占位文字（同原版）：中性灰，不透明；半透明时换成可读次级色 */
+  --composer-placeholder: #929292;
+  --composer-bg: color-mix(in srgb, var(--input) 35%, #fff);
+  /* 日历控件（翻页箭头、今天）的底色：不透明时白色小片；半透明时跟随透明度淡出（同原版） */
+  --calendar-control-bg: color-mix(in srgb, var(--raised) 62%, transparent);
+  --calendar-control-hover-bg: var(--raised);
+
+  /* 文字颜色：皮肤给的原始值记在 --skin-text-* 里，任何透明度都用它（用户定案）；
+     要换颜色时在浮层里单独固定文字颜色（settings.fontColor 内联覆盖，优先级最高） */
+  --skin-text-1: #212730;
+  --skin-text-2: #5c6a80;
+  --skin-text-3: #78879f;
+  --text-1: var(--skin-text-1);
+  --text-2: var(--skin-text-2);
+  --text-3: var(--skin-text-3);
+  /* 面板和日历窗口的描边 */
+  --panel-border: var(--line);
+
+  /* 尺寸 */
+  --rail-w: calc(56px * var(--scale));
+  --rail-h: calc(32px * var(--scale));
+  /* 第一个页签离窗口顶部多远 */
+  --rail-offset: calc(61px * var(--scale));
+  --pad-x: calc(14px * var(--scale));
+  /* 标题栏自己的高度。面板顶部另有一段同样高度的留白，见 App.vue */
+  --topbar-h: calc(52px * var(--scale));
+  --r-panel: calc(14px * var(--scale));
+  --r-control: calc(9px * var(--scale));
+  --shadow-panel: 0 calc(6px * var(--scale)) calc(18px * var(--scale)) var(--shadow);
+  --shadow-pop: 0 calc(8px * var(--scale)) calc(24px * var(--scale)) var(--shadow);
+
+  /* 吉祥物的颜色：品牌色，不随皮肤变化 */
+  --cat-teal: #15b7a2;
+  --cat-deep: #0b8a79;
+  --cat-pale: #ddf8f1;
+  --cat-ink: #0f2b27;
+  --cat-coral: #f08c7a;
+  --cat-blush: #f6b1a3;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+/* 窗口本身是透明的：面板画在中间，页签栏那一列和面板的圆角外面都透出桌面 */
+html {
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: var(--fs);
+  line-height: 1.35;
+  color: var(--text-1);
+  background: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+button {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+textarea,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--tint-26);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[v-cloak] {
+  display: none;
+}
+
+/* 半透明时（用户定案）：文字任何透明度都用皮肤墨色，不随透明度切换深浅；
+   要换颜色时在浮层里单独固定文字颜色（settings.fontColor 内联覆盖，优先级最高）。
+   输入框这类凸起的面改成带一点主色的半透明色块，和变透的面板仍然分得开。 */
+:root[data-translucent='true'] {
+  --surface-input: color-mix(in srgb, var(--accent) calc(var(--panel-opacity) * 10%), transparent);
+  --composer-bg: color-mix(in srgb, var(--accent) 10%, transparent);
+  --surface-muted: color-mix(in srgb, var(--accent) calc(var(--panel-opacity) * 16%), transparent);
+  --panel-border: color-mix(in srgb, var(--line-strong) 65%, transparent);
+  --composer-placeholder: var(--text-2);
+  /* 日历控件跟随透明度淡出：0% 时控件只是浅色文字浮在壁纸上（同原版） */
+  --calendar-control-bg: var(--surface-input);
+  --calendar-control-hover-bg: color-mix(in srgb, var(--accent) calc(var(--panel-opacity) * 26%), transparent);
+}
+
+/* 半透明时页签保持不透明（用户要求：便签栏不受面板透明度影响），
+   所以这里不再有任何针对页签的换装规则。 */
+
+/* 半透明时给没完成的完成圈垫一点底色，边线用更深的可读色，免得融进壁纸里。
+   （写在组件的 scoped 样式里会被 :global 编译错，所以放这里。） */
+:root[data-translucent='true'] .row .circle:not(.checked) {
+  border-color: var(--text-3);
+  background: var(--surface-input);
+}
+
+/* 菜单项：头像菜单、更多菜单、右键菜单共用（尺寸同原版：高 32，字 12.5） */
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: calc(32px * var(--scale));
+  padding: calc(7px * var(--scale)) calc(10px * var(--scale));
+  border-radius: calc(7px * var(--scale));
+  font-size: calc(12.5px * var(--scale));
+  text-align: left;
+  white-space: nowrap;
+}
+
+.menu-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-1) 8%, transparent);
+}
+
+.menu-item:disabled {
+  color: var(--text-3);
+  cursor: default;
+  opacity: 0.55;
+}
+
+.menu-sep {
+  height: 1px;
+  margin: calc(5px * var(--scale)) calc(7px * var(--scale));
+  background: color-mix(in srgb, var(--text-1) 9%, transparent);
+}

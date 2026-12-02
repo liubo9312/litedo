@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "LiteDo 的各个窗口（主面板、日历、设置、四象限）：窗口状态由 Rust 端的命令代为设置，前端只需要拖动窗口的权限。",
+  "windows": [
+    "main",
+    "calendar",
+    "settings-window",
+    "tag-manager",
+    "search-export",
+    "note-*"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "autostart:default",
+    "notification:default",
+    "dialog:default",
+    {
+      "identifier": "fs:allow-read-file",
+      "allow": [{ "path": "**" }]
+    }
+  ]
+}

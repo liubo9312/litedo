@@ -1,0 +1,930 @@
+<script setup lang="ts">
+// 便签库（N 组）：面板内视图，点页签栏的「便签库」进入。
+// 新建分组 / 新建便签 / 更多(导出·归档·删除·侧边全部显示·收起) / 搜索 / 全选 / 展示方式。
+// 分组行和便签卡上的开关 = 是否在侧边页签栏显示；卡片勾选 = 批量操作对象。
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { api } from '../lib/api'
+import { useNotes } from '../stores/notes'
+import { useUi } from '../stores/ui'
+import type { Note, NoteGroup } from '../types'
+
+const notes = useNotes()
+const ui = useUi()
+
+const groups = ref<NoteGroup[]>([])
+const search = ref('')
+const selected = ref<Set<string>>(new Set())
+const moreOpen = ref(false)
+/** 归档库视图（查看已归档的便签） */
+const archiveMode = ref(false)
+const modeOpen = ref(false)
+/** 展示方式：仅标题 / 标题和内容 / 列表 */
+const cardMode = ref<'titleOnly' | 'titleContent' | 'list'>(
+  (localStorage.getItem('litedo.noteCardMode') as 'titleOnly' | 'titleContent' | 'list') || 'titleContent',
+)
+
+// 新建便签弹窗
+const createOpen = ref(false)
+const createName = ref('')
+const createKind = ref<'doc' | 'timeline'>('doc')
+const createGroupId = ref<string>('')
+// 新建分组弹窗
+const groupOpen = ref(false)
+const groupName = ref('')
+
+async function reload() {
+  const [list, gs] = await Promise.all([api.notes.list(), api.notes.groupsList()])
+  notes.notes = list
+  groups.value = gs
+  // 分组列表变了就同步给侧边页签（生成到侧边的分组页签跟着增减）
+  void notes.loadGroups()
+}
+
+onMounted(() => {
+  void reload()
+  // 弹出菜单点外部关闭
+  document.addEventListener('mousedown', onDocMousedown)
+})
+
+onUnmounted(() => document.removeEventListener('mousedown', onDocMousedown))
+
+function onDocMousedown(event: MouseEvent) {
+  const t = event.target as HTMLElement
+  if (!moreOpen.value && !modeOpen.value) return
+  if (!t.closest('.menu') && !t.closest('.pill.more') && !t.closest('.mode-btn')) {
+    moreOpen.value = false
+    modeOpen.value = false
+  }
+}
+
+const q = computed(() => search.value.trim().toLowerCase())
+const strip = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/&[a-z]+;/g, ' ').replace(/\s+/g, ' ').trim()
+
+const visibleGroups = computed(() => (q.value ? groups.value.filter((g) => g.name.toLowerCase().includes(q.value)) : groups.value))
+
+/** 未归档、且属于当前分组（或未分组）、命中搜索的便签 */
+function notesOf(groupId: string | null): Note[] {
+  return notes.notes.filter((n) => {
+    if (n.archived) return false
+    if ((n.groupId ?? null) !== groupId) return false
+    if (!q.value) return true
+    return n.title.toLowerCase().includes(q.value) || strip(n.content).toLowerCase().includes(q.value)
+  })
+}
+
+const ungrouped = computed(() => notesOf(null))
+const archivedNotes = computed(() =>
+  notes.notes
+    .filter((n) => n.archived)
+    .filter((n) => !q.value || n.title.toLowerCase().includes(q.value) || strip(n.content).toLowerCase().includes(q.value)),
+)
+const total = computed(() => notes.notes.filter((n) => !n.archived).length)
+const allCards = computed(() => [...visibleGroups.value.flatMap((g) => notesOf(g.id)), ...ungrouped.value])
+const allChecked = computed(() => allCards.value.length > 0 && allCards.value.every((n) => selected.value.has(n.id)))
+
+function toggleAll() {
+  if (allChecked.value) selected.value = new Set()
+  else selected.value = new Set(allCards.value.map((n) => n.id))
+}
+
+function toggleOne(id: string) {
+  const next = new Set(selected.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  selected.value = next
+}
+
+function preview(note: Note): string {
+  if (note.kind === 'timeline') return '时间轴便签'
+  const text = strip(note.content)
+  return text || '空白便签'
+}
+
+function openNote(note: Note) {
+  ui.library = false
+  ui.noteId = note.id
+}
+
+async function setSide(note: Note, show: boolean) {
+  await api.notes.setSide(note.id, show)
+  void reload()
+}
+
+/** 分组行开关：整组一起显示/收起 */
+async function setGroupSide(group: NoteGroup, show: boolean) {
+  for (const n of notesOf(group.id)) await api.notes.setSide(n.id, show)
+  void reload()
+}
+
+/** 分组“生成到侧边”（本次更新）：整个分组成为侧边的一个分组页签，点击直接看组内便签 */
+async function pinGroup(group: NoteGroup) {
+  await api.notes.groupPin(group.id, !group.pinned)
+  await reload()
+  void notes.loadGroups()
+}
+
+function setMode(m: 'titleOnly' | 'titleContent' | 'list') {
+  cardMode.value = m
+  localStorage.setItem('litedo.noteCardMode', m)
+  modeOpen.value = false
+}
+
+async function createNote() {
+  const name = createName.value.trim()
+  if (!name) return
+  if (name.length > 20) {
+    ui.notify('便签名称最多 20 个字符')
+    return
+  }
+  const created = await api.notes.create(createKind.value, name)
+  if (createGroupId.value) await api.notes.setGroup(created.id, createGroupId.value)
+  createOpen.value = false
+  createName.value = ''
+  await reload()
+  // 创建后会自动打开，可以立即开始记录
+  ui.library = false
+  ui.noteId = created.id
+}
+
+async function createGroup() {
+  const name = groupName.value.trim()
+  if (!name) return
+  await api.notes.groupCreate(name)
+  groupName.value = ''
+  groupOpen.value = false
+  void reload()
+}
+
+async function unarchiveNote(note: Note) {
+  await api.notes.setArchived(note.id, false)
+  void reload()
+}
+
+async function batchArchive() {
+  if (!selected.value.size) return ui.notify('请先勾选要归档的便签')
+  for (const id of selected.value) await api.notes.setArchived(id, true)
+  selected.value = new Set()
+  moreOpen.value = false
+  ui.notify('已归档')
+  void reload()
+}
+
+async function batchDelete() {
+  if (!selected.value.size) return ui.notify('请先勾选要删除的便签')
+  const answer = await ui.ask({ title: '删除便签', text: `删除选中的 ${selected.value.size} 张便签？可在回收站恢复。`, confirmLabel: '删除' })
+  if (!answer) return
+  for (const id of selected.value) await api.notes.trash(id)
+  selected.value = new Set()
+  moreOpen.value = false
+  void reload()
+}
+
+async function removeArchived(note: Note) {
+  const ok = await ui.ask({ title: '彻底删除', text: `彻底删除已归档的「${note.title || '无标题'}」？不可恢复。`, confirmLabel: '删除' })
+  if (!ok) return
+  await api.notes.purge(note.id)
+  void reload()
+}
+
+async function batchExport() {
+  if (!selected.value.size) return ui.notify('请先勾选要导出的便签')
+  const { save } = await import('@tauri-apps/plugin-dialog')
+  const path = await save({ title: '导出便签', defaultPath: `LiteDo-便签-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'JSON', extensions: ['json'] }] })
+  if (!path) return
+  const { writeFile } = await import('@tauri-apps/plugin-fs')
+  const payload = []
+  for (const n of notes.notes) {
+    if (!selected.value.has(n.id)) continue
+    const item: Record<string, unknown> = { title: n.title, kind: n.kind, content: n.content, createdAt: n.createdAt }
+    if (n.kind === 'timeline') item.records = await api.notes.records(n.id)
+    payload.push(item)
+  }
+  await writeFile(path, new TextEncoder().encode(JSON.stringify(payload, null, 2)))
+  moreOpen.value = false
+  ui.notify('已导出')
+}
+
+async function sideAll(show: boolean) {
+  await api.notes.setSideAll(show)
+  moreOpen.value = false
+  void reload()
+}
+</script>
+
+<template>
+  <div class="library">
+    <div class="head">
+      <button class="pill" @click="groupOpen = true"><span class="pill-ic">📁</span> 新建分组</button>
+      <button class="pill" @click="createOpen = true"><span class="pill-ic">＋</span> 新建便签</button>
+      <div class="more-wrap">
+        <button class="pill more" @click.stop="moreOpen = !moreOpen">···</button>
+        <div v-if="moreOpen" class="menu" @click.stop>
+          <button class="mi" @click="batchExport">导出</button>
+          <button class="mi" @click="batchArchive">归档</button>
+          <button class="mi danger" @click="batchDelete">删除</button>
+          <span class="mi-sep" />
+          <button class="mi" @click="sideAll(true)">侧边全部显示</button>
+          <button class="mi" @click="sideAll(false)">侧边全部收起</button>
+          <span class="mi-sep" />
+          <button class="mi" @click="moreOpen = false; archiveMode = true">查看归档库</button>
+        </div>
+      </div>
+      <span class="count">{{ total }} 张便签</span>
+    </div>
+
+    <input v-model="search" class="search" placeholder="搜索分组、便签名称或内容" />
+
+    <div class="allrow">
+      <label class="check allcheck"><input type="checkbox" :checked="allChecked" @change="toggleAll" /> 全选</label>
+      <div class="mode-wrap">
+        <button class="mode-btn" :title="cardMode === 'list' ? '切换为卡片' : '切换为列表'" @click.stop="modeOpen = !modeOpen">
+          {{ cardMode === 'list' ? '☰' : '⊞' }}
+        </button>
+        <div v-if="modeOpen" class="menu right" @click.stop>
+          <button class="mi" :class="{ on: cardMode === 'titleOnly' }" @click="setMode('titleOnly')">≡ 仅标题</button>
+          <button class="mi" :class="{ on: cardMode === 'titleContent' }" @click="setMode('titleContent')">⊞ 标题和内容 <i v-if="cardMode === 'titleContent'">✓</i></button>
+          <button class="mi" :class="{ on: cardMode === 'list' }" @click="setMode('list')">☰ 列表</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="scroll">
+      <!-- 归档库（查看已归档便签） -->
+      <template v-if="archiveMode">
+        <div class="archive-head">
+          <b>归档库</b>
+          <button class="archive-back" @click="archiveMode = false">返回便签库</button>
+        </div>
+        <div class="cards titleContent">
+          <label v-for="n in archivedNotes" :key="n.id" class="card archive">
+            <span class="card-ic">{{ n.kind === 'timeline' ? '⏱' : '📦' }}</span>
+            <span class="card-body">
+              <span class="card-title">{{ n.title || '无标题' }}</span>
+              <span class="card-sub">{{ preview(n) }}</span>
+            </span>
+            <span class="archive-ops">
+              <button @click="unarchiveNote(n)">恢复</button>
+              <button class="del" @click="removeArchived(n)">彻底删除</button>
+            </span>
+          </label>
+          <p v-if="!archivedNotes.length" class="none">归档库是空的。在便签上归档后会出现在这里。</p>
+        </div>
+      </template>
+
+      <template v-else>
+      <template v-if="visibleGroups.length">
+        <p class="sec">分组</p>
+        <div v-for="g in visibleGroups" :key="g.id" class="group-row">
+          <span class="gname"><span class="gic">📁</span>{{ g.name }}</span>
+          <span class="gcount">{{ g.count }}</span>
+          <button
+            class="pin"
+            :class="{ on: g.pinned }"
+            :title="g.pinned ? '撤掉侧边的这个分组页签' : '整个分组生成到侧边，点击页签直接查看组内便签'"
+            @click="pinGroup(g)"
+          >{{ g.pinned ? '已生成' : '生成到侧边' }}</button>
+          <button
+            class="switch"
+            :class="{ on: notesOf(g.id).length > 0 && notesOf(g.id).every((n) => n.showSide) }"
+            :title="`侧边${notesOf(g.id).every((n) => n.showSide) ? '收起' : '显示'}`"
+            @click="setGroupSide(g, !notesOf(g.id).every((n) => n.showSide))"
+          ><i /></button>
+        </div>
+      </template>
+
+      <p class="sec">未分组便签</p>
+      <div class="cards" :class="[cardMode]">
+        <label v-for="n in ungrouped" :key="n.id" class="card" :class="{ [cardMode]: true }">
+          <input type="checkbox" class="card-check" :checked="selected.has(n.id)" @change="toggleOne(n.id)" @click.stop />
+          <button class="switch card-switch" :class="{ on: n.showSide }" :title="n.showSide ? '侧边收起' : '侧边显示'" @click.stop="setSide(n, !n.showSide)"><i /></button>
+          <span class="card-body" @click.stop="openNote(n)">
+            <span class="card-title"><span class="card-ic">{{ n.kind === 'timeline' ? '⏱' : '📝' }}</span>{{ n.title || '无标题' }}</span>
+            <span v-if="cardMode === 'titleContent'" class="card-sub">{{ preview(n) }}</span>
+          </span>
+        </label>
+        <p v-if="!ungrouped.length" class="none">这里还没有便签</p>
+      </div>
+      </template>
+
+      <div v-for="g in visibleGroups" :key="'c' + g.id" class="gcards">
+        <p class="sec">{{ g.name }}</p>
+        <div class="cards" :class="[cardMode]">
+          <label v-for="n in notesOf(g.id)" :key="n.id" class="card" :class="{ [cardMode]: true }">
+            <input type="checkbox" class="card-check" :checked="selected.has(n.id)" @change="toggleOne(n.id)" @click.stop />
+            <button class="switch card-switch" :class="{ on: n.showSide }" :title="n.showSide ? '侧边收起' : '侧边显示'" @click.stop="setSide(n, !n.showSide)"><i /></button>
+            <span class="card-body" @click.stop="openNote(n)">
+              <span class="card-title"><span class="card-ic">{{ n.kind === 'timeline' ? '⏱' : '📝' }}</span>{{ n.title || '无标题' }}</span>
+              <span v-if="cardMode === 'titleContent'" class="card-sub">{{ preview(n) }}</span>
+            </span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <!-- 新建便签 -->
+    <div v-if="createOpen" class="scrim" @click.self="createOpen = false">
+      <div class="dialog">
+        <div class="d-head"><b>新增便签</b><button class="d-x" @click="createOpen = false">×</button></div>
+        <p class="d-hint">创建后会自动打开，可以立即开始记录</p>
+        <label class="d-label">便签名称</label>
+        <input v-model="createName" class="d-input" maxlength="20" placeholder="便签3" @keydown.enter="createNote" />
+        <p class="d-hint2">最多20个字符，较长名称会在页签中分行显示</p>
+        <div class="kind-row">
+          <button class="kind" :class="{ on: createKind === 'doc' }" @click="createKind = 'doc'">
+            <b>普通便签</b><span>自由编辑的一篇文档</span>
+          </button>
+          <button class="kind" :class="{ on: createKind === 'timeline' }" @click="createKind = 'timeline'">
+            <b>时间轴便签</b><span>带时间的一条条记录</span>
+          </button>
+        </div>
+        <label class="d-label">所属分组</label>
+        <select v-model="createGroupId" class="d-select">
+          <option value="">不分组（便签库首页）</option>
+          <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+        </select>
+        <div class="d-foot">
+          <button class="d-btn" @click="createOpen = false">取消</button>
+          <button class="d-btn primary" :disabled="!createName.trim()" @click="createNote">创建并打开</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 新建分组 -->
+    <div v-if="groupOpen" class="scrim" @click.self="groupOpen = false">
+      <div class="dialog small">
+        <div class="d-head"><b>新建分组</b><button class="d-x" @click="groupOpen = false">×</button></div>
+        <label class="d-label">分组名称</label>
+        <input v-model="groupName" class="d-input" placeholder="如：工作便签" @keydown.enter="createGroup" />
+        <div class="d-foot">
+          <button class="d-btn" @click="groupOpen = false">取消</button>
+          <button class="d-btn primary" :disabled="!groupName.trim()" @click="createGroup">确认添加</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.library {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-panel);
+  font-family: var(--app-font);
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px 8px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: calc(8px * var(--scale));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pill:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.pill-ic {
+  font-size: 11px;
+}
+
+.more-wrap,
+.mode-wrap {
+  position: relative;
+}
+
+.pill.more {
+  padding: 0 10px;
+  letter-spacing: 1px;
+}
+
+.count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.search {
+  flex: none;
+  margin: 0 14px 8px;
+  height: 30px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  border-radius: calc(8px * var(--scale));
+  background: var(--surface-input);
+  color: var(--text-1);
+  font-size: 12px;
+  padding: 0 10px;
+  outline: none;
+}
+
+.search:focus {
+  border-color: var(--accent);
+}
+
+.allrow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 2px 14px 6px;
+}
+
+.allcheck {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mode-wrap {
+  margin-left: auto;
+}
+
+.mode-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: calc(6px * var(--scale));
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.mode-btn:hover {
+  background: var(--hover);
+}
+
+.menu {
+  position: absolute;
+  right: 0;
+  top: 30px;
+  z-index: 40;
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: calc(8px * var(--scale));
+  background: var(--surface-panel);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.13);
+}
+
+.mi {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: calc(6px * var(--scale));
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+}
+
+.mi:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.mi.on {
+  color: var(--accent-strong);
+}
+
+.mi.danger {
+  color: #d4552e;
+}
+
+.mi-sep {
+  display: block;
+  height: 1px;
+  margin: 4px 0;
+  background: var(--line);
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 14px 12px;
+}
+
+.sec {
+  margin: 10px 0 6px;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.group-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: calc(10px * var(--scale));
+  background: var(--surface-panel);
+}
+
+.gname {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.gic {
+  font-size: 12px;
+}
+
+.pin {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: calc(6px * var(--scale));
+  color: var(--text-2);
+  font-size: calc(10.5px * var(--scale));
+}
+
+.pin:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.pin.on {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--tint-11);
+  color: var(--accent-strong);
+}
+
+.gcount {
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--text-3);
+  font-size: 10.5px;
+  text-align: center;
+}
+
+/* 开关（侧边显示） */
+.switch {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 18px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-3) 30%, transparent);
+  transition: background 0.15s ease;
+}
+
+.switch i {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: left 0.15s ease;
+}
+
+.switch.on {
+  background: var(--accent);
+}
+
+.switch.on i {
+  left: 18px;
+}
+
+.cards {
+  display: grid;
+  gap: 10px;
+}
+
+.cards.titleContent,
+.cards.titleOnly {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cards.list {
+  grid-template-columns: 1fr;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  min-height: 64px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: calc(10px * var(--scale));
+  background: var(--surface-panel);
+  cursor: pointer;
+}
+
+.card:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.card.list {
+  min-height: 40px;
+  align-items: center;
+}
+
+.card-check {
+  flex: none;
+  align-self: flex-start;
+  margin-right: 8px;
+}
+
+.card-switch {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+}
+
+.card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding-right: 44px;
+  text-align: left;
+}
+
+.card.list .card-body {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-ic {
+  font-size: 11px;
+}
+
+.card-sub {
+  color: var(--text-3);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archive-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 10px;
+}
+
+.archive-head b {
+  flex: 1;
+  color: var(--text-1);
+  font-size: 13px;
+}
+
+.archive-back {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(6px * var(--scale));
+  background: var(--hover);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.archive-back:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-strong);
+}
+
+.card.archive {
+  cursor: default;
+}
+
+.archive-ops {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  display: none;
+  gap: 4px;
+}
+
+.card:hover .archive-ops {
+  display: inline-flex;
+}
+
+.archive-ops button {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(5px * var(--scale));
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10.5px;
+}
+
+.archive-ops button.del {
+  background: var(--hover);
+  color: #d4552e;
+}
+
+.gcards {
+  margin-top: 2px;
+}
+
+.none {
+  margin: 8px 2px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+/* 弹窗（flex 居中，不用 transform） */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.dialog {
+  width: 400px;
+  max-width: calc(100vw - 48px);
+  padding: 14px 16px;
+  border-radius: calc(12px * var(--scale));
+  background: var(--surface-panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+}
+
+.dialog.small {
+  width: 340px;
+}
+
+.d-head {
+  display: flex;
+  align-items: center;
+  color: var(--text-1);
+  font-size: 13.5px;
+}
+
+.d-head b {
+  flex: 1;
+}
+
+.d-x {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: calc(5px * var(--scale));
+  color: var(--text-3);
+}
+
+.d-x:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.d-hint {
+  margin: 4px 0 0;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.d-label {
+  display: block;
+  margin: 12px 0 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.d-input {
+  width: 100%;
+  height: 32px;
+  border: 1px solid var(--accent);
+  border-radius: calc(8px * var(--scale));
+  background: var(--surface-input);
+  color: var(--text-1);
+  font-size: 12.5px;
+  padding: 0 10px;
+  outline: none;
+}
+
+.d-hint2 {
+  margin: 6px 0 0;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.kind-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.kind {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1.5px solid var(--line);
+  border-radius: calc(10px * var(--scale));
+  background: transparent;
+  text-align: left;
+}
+
+.kind b {
+  color: var(--text-1);
+  font-size: 12.5px;
+}
+
+.kind span {
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.kind.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.kind.on b {
+  color: var(--accent-strong);
+}
+
+.d-select {
+  width: 100%;
+  height: 32px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  border-radius: calc(8px * var(--scale));
+  background: var(--surface-input);
+  color: var(--text-1);
+  font-size: 12px;
+  padding: 0 8px;
+  outline: none;
+}
+
+.d-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.d-btn {
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: calc(8px * var(--scale));
+  background: var(--hover);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.d-btn.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.d-btn.primary:disabled {
+  opacity: 0.45;
+}
+</style>

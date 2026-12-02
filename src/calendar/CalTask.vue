@@ -1,0 +1,181 @@
+<script setup lang="ts">
+import { titleToPlain } from '../lib/titleFormat'
+import { useUi } from '../stores/ui'
+// 日历格子里的一条待办（CL-02、CL-04）：完成圈、优先级色点、标题、时间。
+// 格子里不显示提醒图标，悬浮时能看到（CL-08）。
+// 时间显示规则（O-04）：时间点在标题右侧；当天时间段在标题下方左对齐；跨日时段只在第一天显示开始时分。
+import { computed } from 'vue'
+import type { Todo } from '../types'
+import { useCalendar } from '../stores/calendar'
+import { timeOf } from '../lib/date'
+
+const props = defineProps<{ todo: Todo; compact?: boolean; day?: string }>()
+
+const cal = useCalendar()
+const ui = useUi()
+
+const priorityClass = (priority: number) => ['', 'high', 'medium', 'low'][priority] ?? ''
+const remindTime = () => timeOf(props.todo.remindAt)
+
+/** 拖动改期（O-11）：把这条待办的身份和来源日期放进拖拽数据 */
+function onDragStart(event: DragEvent) {
+  if (!props.day) {
+    event.preventDefault()
+    return
+  }
+  event.dataTransfer?.setData(
+    'application/x-litedo-todo',
+    JSON.stringify({ id: props.todo.id, day: props.day, repeatRule: props.todo.repeatRule ?? '', remindAt: props.todo.remindAt ?? '', title: props.todo.title }),
+  )
+  event.dataTransfer!.effectAllowed = 'move'
+}
+
+/** 标题下方的时间文字（O-04）：当天时间段显示起止，跨日只在第一天显示开始时分 */
+const timeBelow = computed(() => {
+  if (props.compact || !props.todo.startTime) return ''
+  const spanned = !!props.todo.dueEndDate && props.todo.dueEndDate !== props.todo.dueDate
+  if (spanned) {
+    // 跨日时段：只在第一天显示开始时分
+    if (props.day && props.day !== props.todo.dueDate) return ''
+    return props.todo.endTime ? `${props.todo.startTime} - ${props.todo.endTime}` : `开始 ${props.todo.startTime}`
+  }
+  // 当天时间段：起止放标题下方
+  if (props.todo.endTime) return `${props.todo.startTime} - ${props.todo.endTime}`
+  return ''
+})
+</script>
+
+<template>
+  <div
+    class="task"
+    :class="{ done: todo.done, compact }"
+    draggable="true"
+    :title="remindTime() ? `${todo.title} · 提醒 ${remindTime()}` : todo.title"
+    @dragstart="onDragStart"
+    @dblclick.stop="ui.openEditor(todo)"
+  >
+    <button class="circle" :class="{ checked: todo.done }" :title="todo.done ? '标为未完成' : '标为已完成'" @click.stop="cal.toggleDone(todo)">
+      <svg v-if="todo.done" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m5.5 12.5 4.2 4.2L18.5 8" />
+      </svg>
+    </button>
+    <span v-if="todo.priority" class="dot" :class="priorityClass(todo.priority)" />
+    <div class="body">
+      <span class="title">{{ titleToPlain(todo.title) }}</span>
+      <span v-if="!timeBelow && todo.startTime && !compact" class="time">{{ todo.startTime }}</span>
+      <span v-if="timeBelow" class="time-below">{{ timeBelow }}</span>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.task {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  padding: 1px 4px;
+  border-radius: 5px;
+  /* 格子里的文字不随界面字号缩放（同原版）：标题 11.5、时间 10.5，比工具栏小一号 */
+  line-height: 17px;
+}
+
+.task:hover {
+  background: var(--hover);
+}
+
+.circle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-top: 1.5px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.circle.checked {
+  border-color: var(--completed-check);
+  background: var(--completed-check);
+}
+
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 5.5px;
+  border-radius: 50%;
+}
+
+/* 标题行 + 下方时间行的容器（O-04） */
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+}
+
+.title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: inherit;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.dot.high {
+  background: var(--danger);
+}
+
+.dot.medium {
+  background: var(--warn);
+}
+
+.dot.low {
+  background: var(--ok);
+}
+
+.title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: inherit;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.done .title {
+  color: var(--completed-text);
+  text-decoration: line-through;
+}
+
+.time-below {
+  flex-basis: 100%;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: inherit;
+}
+</style>
