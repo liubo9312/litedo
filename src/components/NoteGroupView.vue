@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 便签分组视图（本次更新）：点侧边的分组页签进来，直接看这个分组里的全部便签。
 // 点某条便签在面板里打开（关掉后回到本视图）；「从侧边收起」撤掉分组页签。
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { api } from '../lib/api'
 import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import type { Note } from '../types'
@@ -10,6 +11,40 @@ const props = defineProps<{ groupId: string }>()
 
 const notes = useNotes()
 const ui = useUi()
+
+// ---- 快捷添加便签（本次更新）：直接建到本分组里，不上侧边页签 ----
+const newName = ref('')
+const adding = ref(false)
+
+async function quickAdd() {
+  if (adding.value) return
+  adding.value = true
+  try {
+    const created = await api.notes.create('doc', newName.value.trim() || '无标题便签')
+    await api.notes.setGroup(created.id, props.groupId)
+    await api.notes.setSide(created.id, false)
+    await notes.load()
+    void notes.loadGroups()
+    newName.value = ''
+    ui.notify('已创建并加入本分组，点开即可编辑')
+  } catch (error) {
+    ui.notify(String(error))
+  }
+  adding.value = false
+}
+
+/** 删除分组（本次更新）：组内便签回到未分组 */
+async function deleteGroup() {
+  const g = group.value
+  if (!g) return
+  const ok = await ui.ask({ title: '删除分组', text: `删除分组「${g.name}」？组内便签会回到未分组，不会丢失。`, confirmLabel: '删除' })
+  if (!ok) return
+  await api.notes.groupDelete(g.id)
+  await notes.load()
+  void notes.loadGroups()
+  ui.groupId = null
+  ui.notify('分组已删除，组内便签回到未分组')
+}
 
 const group = computed(() => notes.groups.find((g) => g.id === props.groupId) ?? null)
 const list = computed(() => {
@@ -34,7 +69,18 @@ async function unpin() {
       <span class="gv-title">{{ group?.name ?? '分组' }}</span>
       <span class="gv-count">{{ list.length }}</span>
       <button class="gv-unpin" title="撤掉这个分组页签" @click="unpin">从侧边收起</button>
+      <button class="gv-del" title="删除分组（组内便签回到未分组）" @click="deleteGroup">删除分组</button>
     </header>
+    <div class="gv-add">
+      <input
+        v-model="newName"
+        class="gv-add-input"
+        placeholder="快速添加便签到本分组，回车创建"
+        maxlength="20"
+        @keydown.enter="quickAdd"
+      />
+      <button class="gv-add-btn" :disabled="adding" @click="quickAdd">＋ 添加</button>
+    </div>
     <div class="gv-list">
       <button v-for="n in list" :key="n.id" class="gv-row" @click="open(n)">
         <span class="gv-nic">{{ n.kind === 'timeline' ? '⏱' : '📝' }}</span>
@@ -90,6 +136,57 @@ async function unpin() {
 .gv-unpin:hover {
   background: var(--hover);
   color: var(--text-1);
+}
+
+.gv-del {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: calc(7px * var(--scale));
+  color: var(--danger);
+  font-size: calc(11px * var(--scale));
+  opacity: 0.75;
+}
+
+.gv-del:hover {
+  background: var(--danger-tint);
+  opacity: 1;
+}
+
+.gv-add {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin: 0 16px 8px;
+  padding: 4px 6px;
+  border: 1px solid var(--input-border);
+  border-radius: calc(8px * var(--scale));
+  background: var(--surface-input);
+}
+
+.gv-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-1);
+  font-size: calc(12px * var(--scale));
+}
+
+.gv-add-btn {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: calc(7px * var(--scale));
+  color: var(--accent-strong);
+  font-size: calc(11px * var(--scale));
+}
+
+.gv-add-btn:hover {
+  background: var(--hover);
 }
 
 .gv-list {

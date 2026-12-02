@@ -59,9 +59,11 @@ function dragStart(event: DragEvent, todo: Todo) {
 function dragOver(event: DragEvent, todo: Todo) {
   dropId.value = null
   const drag = dragId.value ? byId.value.get(dragId.value) : null
-  if (!drag || todo.done || drag.id === todo.id || drag.pinned !== todo.pinned) return
+  if (!drag || todo.done || drag.pinned !== todo.pinned) return
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  // 悬停在拖动的这条自己上（含它的子任务区）：允许悬停不显禁用，落下去=无操作
+  if (drag.id === todo.id) return
   dropId.value = todo.id
 }
 

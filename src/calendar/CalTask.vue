@@ -22,7 +22,7 @@ const remindTime = () => timeOf(props.todo.remindAt)
  *  注意 dragover 阶段读不到 dataTransfer（恒为空），身份从 dragState 模块变量拿。 */
 function onChipDragOver(event: DragEvent) {
   const drag = draggingChip()
-  if (!drag || !props.day || drag.day !== props.day || drag.id === props.todo.id || props.todo.done) return
+  if (!drag || !props.day || drag.day !== props.day || props.todo.done) return
   event.preventDefault()
   event.stopPropagation()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'

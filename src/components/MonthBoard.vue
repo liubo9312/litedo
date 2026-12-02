@@ -73,10 +73,12 @@ function dragStart(todo: Todo, event: DragEvent) {
 function dragOver(event: DragEvent, todo: Todo) {
   dropId.value = null
   const drag = dragId.value ? todos.value.find((t) => t.id === dragId.value) : null
-  if (!drag || drag.id === todo.id || drag.pinned !== todo.pinned || todo.done) return
+  if (!drag || drag.pinned !== todo.pinned || todo.done) return
+  const self = drag.id === todo.id
+  // 自己（含自己的子任务区）也允许悬停，不显禁用图标；落下去=无操作
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  dropId.value = todo.id
+  if (!self) dropId.value = todo.id
 }
 
 async function drop(todo: Todo) {

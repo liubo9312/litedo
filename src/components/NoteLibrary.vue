@@ -123,6 +123,83 @@ async function pinGroup(group: NoteGroup) {
   void notes.loadGroups()
 }
 
+/** 进入分组视图（本次更新）：组内便签点分组行进去看，不在首页罗列 */
+function enterGroup(group: NoteGroup) {
+  ui.library = false
+  ui.groupId = group.id
+}
+
+/** 删除分组（本次更新）：组内便签回到未分组，不丢数据 */
+async function deleteGroup(group: NoteGroup) {
+  const ok = await ui.ask({
+    title: '删除分组',
+    text: `删除分组「${group.name}」？组内便签会回到未分组，不会丢失。`,
+    confirmLabel: '删除',
+  })
+  if (!ok) return
+  await api.notes.groupDelete(group.id)
+  await reload()
+  ui.notify('分组已删除，组内便签回到未分组')
+}
+
+// ---- 便签卡右键菜单（本次更新，对齐原版）：置顶/侧边/移动到分组/归档/删除 ----
+const noteMenu = ref<{ x: number; y: number; note: Note } | null>(null)
+
+function openNoteMenu(event: MouseEvent, note: Note) {
+  noteMenu.value = { x: Math.min(event.clientX, window.innerWidth - 180), y: event.clientY, note }
+}
+
+function closeNoteMenu(event: MouseEvent) {
+  if (noteMenu.value && !(event.target as HTMLElement).closest('.lib-menu')) noteMenu.value = null
+}
+
+async function nmPin() {
+  const n = noteMenu.value?.note
+  noteMenu.value = null
+  if (!n) return
+  await api.notes.update(n.id, { pinned: !n.pinned })
+  await reload()
+}
+
+async function nmSide() {
+  const n = noteMenu.value?.note
+  noteMenu.value = null
+  if (!n) return
+  await api.notes.setSide(n.id, !n.showSide)
+  await reload()
+}
+
+async function nmArchive() {
+  const n = noteMenu.value?.note
+  noteMenu.value = null
+  if (!n) return
+  await api.notes.setArchived(n.id, true)
+  await reload()
+  ui.notify('已归档，可在归档库找到')
+}
+
+async function nmTrash() {
+  const n = noteMenu.value?.note
+  noteMenu.value = null
+  if (!n) return
+  const ok = await ui.ask({ title: '删除便签', text: `删除「${n.title || '无标题'}」？可在回收站恢复。`, confirmLabel: '删除' })
+  if (!ok) return
+  await api.notes.trash(n.id)
+  await reload()
+}
+
+async function nmMove(groupId: string | null) {
+  const n = noteMenu.value?.note
+  noteMenu.value = null
+  if (!n) return
+  await api.notes.setGroup(n.id, groupId)
+  await reload()
+  void notes.loadGroups()
+}
+
+onMounted(() => document.addEventListener('mousedown', closeNoteMenu))
+onUnmounted(() => document.removeEventListener('mousedown', closeNoteMenu))
+
 function setMode(m: 'titleOnly' | 'titleContent' | 'list') {
   cardMode.value = m
   localStorage.setItem('litedo.noteCardMode', m)
@@ -137,7 +214,11 @@ async function createNote() {
     return
   }
   const created = await api.notes.create(createKind.value, name)
-  if (createGroupId.value) await api.notes.setGroup(created.id, createGroupId.value)
+  if (createGroupId.value) {
+    await api.notes.setGroup(created.id, createGroupId.value)
+    // 分组内便签（本次更新）默认不上侧边页签：点分组进入查看，需要时再侧边显示
+    await api.notes.setSide(created.id, false)
+  }
   createOpen.value = false
   createName.value = ''
   await reload()
@@ -275,7 +356,7 @@ async function sideAll(show: boolean) {
       <template v-if="visibleGroups.length">
         <p class="sec">分组</p>
         <div v-for="g in visibleGroups" :key="g.id" class="group-row">
-          <span class="gname"><span class="gic">📁</span>{{ g.name }}</span>
+          <span class="gname enter" title="点击进入分组查看组内便签" @click.stop="enterGroup(g)"><span class="gic">📁</span>{{ g.name }}</span>
           <span class="gcount">{{ g.count }}</span>
           <button
             class="pin"
@@ -289,12 +370,13 @@ async function sideAll(show: boolean) {
             :title="`侧边${notesOf(g.id).every((n) => n.showSide) ? '收起' : '显示'}`"
             @click="setGroupSide(g, !notesOf(g.id).every((n) => n.showSide))"
           ><i /></button>
+          <button class="gdel" title="删除分组（组内便签回到未分组）" @click="deleteGroup(g)">🗑</button>
         </div>
       </template>
 
       <p class="sec">未分组便签</p>
       <div class="cards" :class="[cardMode]">
-        <label v-for="n in ungrouped" :key="n.id" class="card" :class="{ [cardMode]: true }">
+        <label v-for="n in ungrouped" :key="n.id" class="card" :class="{ [cardMode]: true }" @contextmenu.stop.prevent="openNoteMenu($event, n)">
           <input type="checkbox" class="card-check" :checked="selected.has(n.id)" @change="toggleOne(n.id)" @click.stop />
           <button class="switch card-switch" :class="{ on: n.showSide }" :title="n.showSide ? '侧边收起' : '侧边显示'" @click.stop="setSide(n, !n.showSide)"><i /></button>
           <span class="card-body" @click.stop="openNote(n)">
@@ -306,19 +388,19 @@ async function sideAll(show: boolean) {
       </div>
       </template>
 
-      <div v-for="g in visibleGroups" :key="'c' + g.id" class="gcards">
-        <p class="sec">{{ g.name }}</p>
-        <div class="cards" :class="[cardMode]">
-          <label v-for="n in notesOf(g.id)" :key="n.id" class="card" :class="{ [cardMode]: true }">
-            <input type="checkbox" class="card-check" :checked="selected.has(n.id)" @change="toggleOne(n.id)" @click.stop />
-            <button class="switch card-switch" :class="{ on: n.showSide }" :title="n.showSide ? '侧边收起' : '侧边显示'" @click.stop="setSide(n, !n.showSide)"><i /></button>
-            <span class="card-body" @click.stop="openNote(n)">
-              <span class="card-title"><span class="card-ic">{{ n.kind === 'timeline' ? '⏱' : '📝' }}</span>{{ n.title || '无标题' }}</span>
-              <span v-if="cardMode === 'titleContent'" class="card-sub">{{ preview(n) }}</span>
-            </span>
-          </label>
-        </div>
-      </div>
+      <!-- 分组内的便签（本次更新）不再直接罗列在首页：点分组行进入分组视图查看 -->
+    </div>
+
+    <!-- 便签卡右键菜单（本次更新） -->
+    <div v-if="noteMenu" class="lib-menu" :style="{ left: `${noteMenu.x}px`, top: `${noteMenu.y}px` }">
+      <button class="lib-menu-item" @click="nmPin">{{ noteMenu.note.pinned ? '取消置顶' : '置顶' }}</button>
+      <button class="lib-menu-item" @click="nmSide">{{ noteMenu.note.showSide ? '从侧边收起' : '在侧边显示' }}</button>
+      <button class="lib-menu-item" @click="nmArchive">归档</button>
+      <button class="lib-menu-item danger" @click="nmTrash">删除</button>
+      <div class="menu-sep" />
+      <p class="menu-hint">移动到分组</p>
+      <button class="lib-menu-item" :class="{ cur: noteMenu.note.groupId === null }" @click="nmMove(null)">未分组</button>
+      <button v-for="g in visibleGroups" :key="'m' + g.id" class="lib-menu-item" :class="{ cur: noteMenu.note.groupId === g.id }" @click="nmMove(g.id)">{{ g.name }}</button>
     </div>
 
     <!-- 新建便签 -->
@@ -574,6 +656,86 @@ async function sideAll(show: boolean) {
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   background: var(--tint-11);
   color: var(--accent-strong);
+}
+
+.gdel {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: calc(6px * var(--scale));
+  font-size: 12px;
+  opacity: 0.55;
+}
+
+.gdel:hover {
+  background: var(--danger-tint);
+  opacity: 1;
+}
+
+/* 分组行进入分组视图（本次更新） */
+.gname.enter {
+  cursor: pointer;
+}
+
+.gname.enter:hover {
+  color: var(--accent-strong);
+}
+
+/* 便签卡右键菜单（本次更新） */
+.lib-menu {
+  position: fixed;
+  z-index: 95;
+  min-width: 160px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-raised);
+  box-shadow: 0 10px 24px var(--shadow);
+}
+
+.lib-menu-item {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--text-1);
+  font-size: 12px;
+  text-align: left;
+}
+
+.lib-menu-item:hover {
+  background: var(--hover);
+}
+
+.lib-menu-item.danger {
+  color: var(--danger);
+}
+
+.lib-menu-item.danger:hover {
+  background: var(--danger-tint);
+}
+
+.lib-menu-item.cur {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.menu-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}
+
+.menu-hint {
+  margin: 2px 0 3px;
+  padding: 0 6px;
+  color: var(--text-3);
+  font-size: 10.5px;
 }
 
 .gcount {

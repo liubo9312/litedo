@@ -82,19 +82,22 @@ function dragStart(day: string, todo: Todo, event: DragEvent) {
 function dragOver(event: DragEvent, day: string, todo: Todo) {
   dropId.value = null
   const drag = dragId.value ? todos.value.find((t) => t.id === dragId.value) : null
-  if (!drag || dragDay.value !== day || drag.id === todo.id || drag.pinned !== todo.pinned) return
-  if (todo.done) return
-  const mode = settings.current?.sortMode ?? 'added-desc'
-  if (mode === 'added-asc' && !drag.pinned) return
-  if (mode === 'priority' && drag.priority !== todo.priority) return
-  if (mode === 'due' && (drag.dueDate !== todo.dueDate || (drag.startTime ?? '') !== (todo.startTime ?? ''))) return
-  if (mode === 'deadline') {
-    const key = (t: Todo) => `${t.dueDate ?? ''}|${t.endTime || t.startTime || ''}`
-    if (key(drag) !== key(todo)) return
+  if (!drag || dragDay.value !== day || drag.pinned !== todo.pinned || todo.done) return
+  const self = drag.id === todo.id
+  if (!self) {
+    const mode = settings.current?.sortMode ?? 'added-desc'
+    if (mode === 'added-asc' && !drag.pinned) return
+    if (mode === 'priority' && drag.priority !== todo.priority) return
+    if (mode === 'due' && (drag.dueDate !== todo.dueDate || (drag.startTime ?? '') !== (todo.startTime ?? ''))) return
+    if (mode === 'deadline') {
+      const key = (t: Todo) => `${t.dueDate ?? ''}|${t.endTime || t.startTime || ''}`
+      if (key(drag) !== key(todo)) return
+    }
   }
+  // 自己（含自己的子任务区）也允许悬停，不显禁用图标；落下去=无操作
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  dropId.value = todo.id
+  if (!self) dropId.value = todo.id
 }
 
 async function drop(day: string, todo: Todo) {

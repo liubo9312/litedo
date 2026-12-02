@@ -358,6 +358,22 @@ async function restoreLibrary() {
   await ui.perform(() => settings.patch({ libraryHidden: false }))
 }
 
+/** 删除分组（本次更新）：组内便签回到未分组，侧边页签和分组视图一并撤掉 */
+async function menuDeleteGroup() {
+  const id = tabMenu.value?.id
+  const group = notes.groups.find((g) => g.id === id)
+  tabMenu.value = null
+  if (!id || !group) return
+  const ok = await ui.ask({ title: '删除分组', text: `删除分组「${group.name}」？组内便签会回到未分组，不会丢失。`, confirmLabel: '删除' })
+  if (!ok) return
+  await ui.perform(async () => {
+    await api.notes.groupDelete(id)
+    await notes.load()
+    await notes.loadGroups()
+  })
+  if (ui.groupId === id) ui.groupId = null
+}
+
 async function unpinGroup() {
   const id = tabMenu.value?.id
   tabMenu.value = null
@@ -493,6 +509,7 @@ onUnmounted(() => notes.stop())
     <div v-if="tabMenu" class="rail-menu" :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }">
       <button v-if="tabMenu.kind === 'library'" class="rail-menu-item" @click="hideLibrary">隐藏便签库</button>
       <button v-if="tabMenu.kind === 'group'" class="rail-menu-item" @click="unpinGroup">从侧边收起</button>
+      <button v-if="tabMenu.kind === 'group'" class="rail-menu-item danger" @click="menuDeleteGroup">删除分组</button>
       <button v-if="tabMenu.kind === 'group' || tabMenu.kind === 'note' || tabMenu.kind === 'list'" class="rail-menu-item" @click="menuRename">重命名</button>
       <template v-if="tabMenu.kind === 'note'">
         <button class="rail-menu-item" @click="menuTogglePin">{{ currentNotePinned ? '取消置顶' : '置顶' }}</button>
