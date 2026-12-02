@@ -7,47 +7,37 @@ import { titleToPlain } from '../lib/titleFormat'
 import { todayString } from '../lib/date'
 import { useCalendar } from '../stores/calendar'
 import { useUi } from '../stores/ui'
+import { draggingChip, setDraggingChip } from './dragState'
 
 const props = defineProps<{ todo: Todo; day?: string }>()
 
 const cal = useCalendar()
 const ui = useUi()
 
-/** 拖动改期（同 CalTask 的 O-11）：放进身份和来源日期 */
+/** 拖动改期（同 CalTask 的 O-11）：放进身份和来源日期，同时记进模块变量 */
 function onDragStart(event: DragEvent) {
-  event.dataTransfer?.setData('text/plain', JSON.stringify({ id: props.todo.id, day: props.day }))
+  // 键名和 CalTask 一致（application/x-litedo-todo），格子改期（dropDay）按这个键读取
+  event.dataTransfer?.setData('application/x-litedo-todo', JSON.stringify({ id: props.todo.id, day: props.day }))
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+  setDraggingChip({ id: props.todo.id, day: props.day ?? '' })
 }
 
-/** 拖到同一天的另一条待办上（本次更新）：在该天内部调整先后顺序 */
+/** 拖到同一天的另一条待办上（本次更新）：在该天内部调整先后顺序。
+ *  dragover 阶段读不到 dataTransfer（恒为空），身份从 dragState 模块变量拿。 */
 function onChipDragOver(event: DragEvent) {
-  if (!props.day) return
-  const raw = event.dataTransfer?.getData('text/plain')
-  if (!raw) return
-  try {
-    const payload = JSON.parse(raw)
-    if (payload.day !== props.day || payload.id === props.todo.id || props.todo.done) return
-    event.preventDefault()
-    event.stopPropagation()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  } catch {
-    /* 拖的不是本应用的待办，交给格子 */
-  }
+  const drag = draggingChip()
+  if (!drag || !props.day || drag.day !== props.day || drag.id === props.todo.id || props.todo.done) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
 function onChipDrop(event: DragEvent) {
-  if (!props.day) return
-  const raw = event.dataTransfer?.getData('text/plain')
-  if (!raw) return
-  try {
-    const payload = JSON.parse(raw)
-    if (payload.day !== props.day || payload.id === props.todo.id || props.todo.done) return
-    event.preventDefault()
-    event.stopPropagation()
-    void cal.reorderWithinDay(props.day, payload.id, props.todo.id)
-  } catch {
-    /* 非本应用的拖动 */
-  }
+  const drag = draggingChip()
+  if (!drag || !props.day || drag.day !== props.day || drag.id === props.todo.id || props.todo.done) return
+  event.preventDefault()
+  event.stopPropagation()
+  void cal.reorderWithinDay(props.day, drag.id, props.todo.id)
 }
 
 const bg = computed(() => {
@@ -74,6 +64,7 @@ const titleText = computed(() => `${props.todo.startTime ? `${props.todo.startTi
     @dragstart="onDragStart"
     @dragover.stop="onChipDragOver"
     @drop.stop="onChipDrop"
+    @dragend.stop="setDraggingChip(null)"
     @click.stop="ui.openEditor(todo)"
   >
     <button

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { titleToPlain } from '../lib/titleFormat'
 import { useUi } from '../stores/ui'
+import { draggingChip, setDraggingChip } from './dragState'
 // 日历格子里的一条待办（CL-02、CL-04）：完成圈、优先级色点、标题、时间。
 // 格子里不显示提醒图标，悬浮时能看到（CL-08）。
 // 时间显示规则（O-04）：时间点在标题右侧；当天时间段在标题下方左对齐；跨日时段只在第一天显示开始时分。
@@ -17,38 +18,25 @@ const ui = useUi()
 const priorityClass = (priority: number) => ['', 'high', 'medium', 'low'][priority] ?? ''
 const remindTime = () => timeOf(props.todo.remindAt)
 
-/** 拖到同一天的另一条待办上（本次更新）：在该天内部调整先后顺序 */
+/** 拖到同一天的另一条待办上（本次更新）：在该天内部调整先后顺序。
+ *  注意 dragover 阶段读不到 dataTransfer（恒为空），身份从 dragState 模块变量拿。 */
 function onChipDragOver(event: DragEvent) {
-  if (!props.day) return
-  const raw = event.dataTransfer?.getData('text/plain')
-  if (!raw) return
-  try {
-    const payload = JSON.parse(raw)
-    if (payload.day !== props.day || payload.id === props.todo.id || props.todo.done) return
-    event.preventDefault()
-    event.stopPropagation()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  } catch {
-    /* 拖的不是本应用的待办，交给格子 */
-  }
+  const drag = draggingChip()
+  if (!drag || !props.day || drag.day !== props.day || drag.id === props.todo.id || props.todo.done) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
 function onChipDrop(event: DragEvent) {
-  if (!props.day) return
-  const raw = event.dataTransfer?.getData('text/plain')
-  if (!raw) return
-  try {
-    const payload = JSON.parse(raw)
-    if (payload.day !== props.day || payload.id === props.todo.id || props.todo.done) return
-    event.preventDefault()
-    event.stopPropagation()
-    void cal.reorderWithinDay(props.day, payload.id, props.todo.id)
-  } catch {
-    /* 非本应用的拖动 */
-  }
+  const drag = draggingChip()
+  if (!drag || !props.day || drag.day !== props.day || drag.id === props.todo.id || props.todo.done) return
+  event.preventDefault()
+  event.stopPropagation()
+  void cal.reorderWithinDay(props.day, drag.id, props.todo.id)
 }
 
-/** 拖动改期（O-11）：把这条待办的身份和来源日期放进拖拽数据 */
+/** 拖动改期（O-11）：把这条待办的身份和来源日期放进拖拽数据，同时记进模块变量 */
 function onDragStart(event: DragEvent) {
   if (!props.day) {
     event.preventDefault()
@@ -59,6 +47,7 @@ function onDragStart(event: DragEvent) {
     JSON.stringify({ id: props.todo.id, day: props.day, repeatRule: props.todo.repeatRule ?? '', remindAt: props.todo.remindAt ?? '', title: props.todo.title }),
   )
   event.dataTransfer!.effectAllowed = 'move'
+  setDraggingChip({ id: props.todo.id, day: props.day })
 }
 
 /** 标题下方的时间文字（O-04）：当天时间段显示起止，跨日只在第一天显示开始时分 */
@@ -85,6 +74,7 @@ const timeBelow = computed(() => {
     @dragstart="onDragStart"
     @dragover.stop="onChipDragOver"
     @drop.stop="onChipDrop"
+    @dragend.stop="setDraggingChip(null)"
     @dblclick.stop="ui.openEditor(todo)"
   >
     <button class="circle" :class="{ checked: todo.done }" :title="todo.done ? '标为未完成' : '标为已完成'" @click.stop="cal.toggleDone(todo)">
