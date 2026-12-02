@@ -18,7 +18,13 @@
     "dialog:default",
     {
       "identifier": "fs:allow-read-file",
-      "allow": [{ "path": "**" }]
-    }
+      "allow": [
+        {
+          "path": "**"
+        }
+      ]
+    },
+    "updater:default",
+    "process:allow-restart"
   ]
 }

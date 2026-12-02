@@ -3,6 +3,7 @@
 // 控件大多是下拉框，默认值带“（默认）”；改动立即保存。
 // 目前有内容的是面板设置（贴边/页签/字体字号）、个性化（归属/逾期/排序/编号）和关于。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { checkForUpdate, installUpdate, relaunch } from '../lib/updater'
 import { api } from '../lib/api'
 import { DOCK_OPTIONS, type DockOption } from '../lib/dockOptions'
 import { PALETTE } from '../lib/palette'
@@ -154,10 +155,25 @@ const lastCheckText = computed(() => {
 async function checkUpdate() {
   checking.value = true
   checkText.value = '正在检查…'
-  const ok = await ui.perform(() => api.updates.check())
-  checking.value = false
-  // 接入发布源后，这里按 latest 给出发现新版本的界面
-  checkText.value = ok ? '已是最新版本' : '检查更新'
+  try {
+    const update = await checkForUpdate()
+    if (!update) {
+      checkText.value = '已是最新版本'
+      checking.value = false
+      return
+    }
+    checkText.value = `发现新版本 ${update.version}，正在下载…`
+    await installUpdate(update)
+    checkText.value = '更新已就绪'
+    checking.value = false
+    ui.notify(`新版本 ${update.version} 安装完成`, '重启更新', async () => {
+      await relaunch()
+    })
+  } catch (error) {
+    ui.notify(String(error))
+    checkText.value = '检查更新'
+    checking.value = false
+  }
 }
 
 // ---- 数据页（R-09：导出备份 + 本机存储）----

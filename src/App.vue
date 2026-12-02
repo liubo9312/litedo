@@ -15,6 +15,7 @@ import CompletionAnim from './components/CompletionAnim.vue'
 import Onboarding from './components/Onboarding.vue'
 import DataLocAsk from './components/DataLocAsk.vue'
 import { playRemindSound } from './lib/remindSound'
+import { checkForUpdate, installUpdate, relaunch } from './lib/updater'
 import { dateLabel, todayString } from './lib/date'
 import { useCollections } from './stores/collections'
 import { useDock } from './stores/dock'
@@ -130,6 +131,7 @@ onMounted(async () => {
   scheduleOverdueAsk()
   reminderTimer = window.setInterval(reminderTick, 60_000)
   void reminderTick()
+  void autoCheckUpdate()
 })
 
 /**
@@ -255,6 +257,26 @@ function onAppKeydown(event: KeyboardEvent) {
 
 function invokeListReminders() {
   return api.todos.remindersDue()
+}
+
+/** 启动自动检查更新（R-10/X-01）：开着“发现新版本时自动提醒”且距上次检查超过 24 小时才查。
+ *  静默失败：网络不通就等下次启动。 */
+async function autoCheckUpdate() {
+  const current = settings.current
+  if (!current?.updateAutoRemind) return
+  const last = current.updateLastCheck ? Date.parse(current.updateLastCheck) : 0
+  if (Date.now() - last < 24 * 3600 * 1000) return
+  try {
+    const update = await checkForUpdate()
+    if (!update) return
+    ui.notify(`发现新版本 ${update.version}，正在下载…`)
+    await installUpdate(update)
+    ui.notify(`新版本 ${update.version} 已就绪`, '重启更新', async () => {
+      await relaunch()
+    })
+  } catch {
+    /* 静默 */
+  }
 }
 
 // rail-加上页签栏的位置（左、右、顶）；收起时留白都归零；贴住屏幕边缘时靠边的那一侧不留白

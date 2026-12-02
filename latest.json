@@ -1,0 +1,11 @@
+{
+  "version": "0.1.0",
+  "notes": "LiteDo 0.1.0",
+  "pub_date": "2026-12-02T08:35:28.090Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSDN3NitNTDliOEU5YjNBUUVPRWtSNmZQR3VqdmVveEVXbGg2N3d3WnRTNVBrd0FEM2szSWdWR0h1bDRRcHVwb3p6ZzcxU2RrMEpEK2s4RFdDWHFpNkh5U2J6TDloMUFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjAwNTEyCWZpbGU6TGl0ZURvXzAuMS4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjEuMApNZDBnbW9lRzEvdEV2alRZaGxSamtDaHV3QVNrdkVWbVo5ME5QR1FPK1l4MTZQUS8wNGgyMUFUVUpyaVQ2VW5wNytUeER0VFI4VitoNElKK2dPY1dEZz09Cg==",
+      "url": "https://github.com/liubo9312/litedo/releases/download/v0.1.0/LiteDo_0.1.0_x64-setup.exe"
+    }
+  }
+}
