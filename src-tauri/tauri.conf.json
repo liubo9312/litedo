@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LiteDo",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "identifier": "com.litedo.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -40,7 +40,8 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/liubo9312/litedo/releases/latest/download/latest.json"
+        "https://cdn.jsdelivr.net/gh/liubo9312/litedo@main/latest.json",
+        "https://raw.githubusercontent.com/liubo9312/litedo/main/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYwNUJCRjMwQkUwRURGNDcKUldSSDN3NitNTDliOERjVzZGMldxdnJWd3ArZzNQM0Y4K2hCcGs4RWZRaS9JRlNCME5aWWRZZGcK"
     }

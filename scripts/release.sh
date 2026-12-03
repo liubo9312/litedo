@@ -42,17 +42,43 @@ SIG="${SETUP_EXE}.sig"
 [ -f "$SETUP_EXE" ] || { echo "找不到 $SETUP_EXE"; exit 1; }
 [ -f "$SIG" ] || { echo "找不到签名文件 $SIG"; exit 1; }
 
-# ---- 3) tag：本地已有就复用，没有就打 ----
+# ---- 3) latest.json 先生成并随 main 提交（本次更新）：
+#         更新端点走 jsDelivr/raw 的仓库分支文件（固定 URL、内容随提交更新），
+#         不再依赖 releases/latest 别名（那条链路会被 CDN 缓存到旧版本清单）。
+#         同时调 jsDelivr 的 purge 接口清缓存，保证发版后立即生效。
 TAG="v$V"
+node -e "
+const fs = require('fs');
+const v = process.argv[1];
+const sig = fs.readFileSync('src-tauri/target/release/bundle/nsis/LiteDo_' + v + '_x64-setup.exe.sig', 'utf8').trim();
+const latest = {
+  version: v,
+  notes: 'LiteDo ' + v,
+  pub_date: new Date().toISOString(),
+  platforms: {
+    'windows-x86_64': {
+      signature: sig,
+      url: 'https://github.com/liubo9312/litedo/releases/download/v' + v + '/LiteDo_' + v + '_x64-setup.exe',
+    },
+  },
+};
+fs.writeFileSync('latest.json', JSON.stringify(latest, null, 2));
+" "$V"
 if git rev-parse "$TAG" >/dev/null 2>&1; then
   echo "== tag $TAG 已存在，复用 =="
 else
   git add -A
-  git commit -m "v$V" --allow-empty --no-verify
+  git commit -m "v$V（含 latest.json 更新清单）" --allow-empty --no-verify
   git tag -a "$TAG" -m "v$V"
-  git push origin "$TAG" 2>&1 | tail -1
 fi
-git push origin main 2>&1 | tail -1 || true
+for i in 1 2 3 4 5; do
+  if git push origin main > /d/tmp/litedo-push.log 2>&1 && git push origin "$TAG" >> /d/tmp/litedo-push.log 2>&1; then
+    echo "== main 与 tag 已推送（第 $i 次）=="
+    break
+  fi
+  echo "推送失败（第 $i 次），15 秒后重试"; tail -1 /d/tmp/litedo-push.log 2>/dev/null; sleep 15
+done
+curl -s -m 20 "https://purge.jsdelivr.net/gh/liubo9312/litedo@main/latest.json" > /dev/null && echo "== jsDelivr 缓存已清理 ==" || echo "== jsDelivr 清理失败（缓存最长 12 小时后自动过期）=="
 
 # ---- 4) Release：按 tag 找，没有就建 ----
 REL_JSON=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "$API/releases/tags/$TAG")
@@ -77,7 +103,7 @@ curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: applicati
 curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
   --data-binary @"$SIG" "$UPLOADS/$REL_ID/assets?name=LiteDo_${V}_x64-setup.exe.sig" > /dev/null && echo "已上传签名"
 
-# ---- 6) latest.json：应用内自动更新的清单 ----
+# ---- 6) latest.json 上传到 Release（备份通道；主通道是仓库分支文件 + jsDelivr）----
 node -e "
 const fs = require('fs');
 const v = process.argv[1];
