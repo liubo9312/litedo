@@ -1,6 +1,6 @@
 [package]
 name = "litedo"
-version = "0.1.0"
+version = "0.2.0"
 description = "LiteDo - 贴边待办与便签"
 authors = ["LiteDo"]
 edition = "2021"
