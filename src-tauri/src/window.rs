@@ -68,6 +68,7 @@ pub fn create(app: &tauri::App, settings: &Settings) -> AppResult<WebviewWindow>
     let width = sane(settings.window.width, DEFAULT_WIDTH).max(MIN_WIDTH);
     let height = sane(settings.window.height, DEFAULT_HEIGHT).max(MIN_HEIGHT);
     let window = WebviewWindowBuilder::new(app, MAIN, tauri::WebviewUrl::App("index.html".into()))
+        .disable_drag_drop_handler()
         .title("LiteDo")
         .inner_size(width, height)
         // 最小尺寸要允许“收起后只剩页签栏”的状态：左右贴边是 56 宽，贴顶是 32 高。

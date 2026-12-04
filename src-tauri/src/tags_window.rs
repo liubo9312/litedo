@@ -14,6 +14,7 @@ pub fn open(handle: &AppHandle) -> AppResult<()> {
         return show(&window);
     }
     let window = WebviewWindowBuilder::new(handle, LABEL, tauri::WebviewUrl::App("index.html".into()))
+        .disable_drag_drop_handler()
         .title("标签管理")
         .inner_size(560.0, 520.0)
         .min_inner_size(440.0, 360.0)

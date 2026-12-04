@@ -40,6 +40,7 @@ pub fn toggle(handle: &AppHandle) -> AppResult<bool> {
 fn build(handle: &AppHandle, settings: &Settings) -> AppResult<WebviewWindow> {
     let (width, height) = settings::calendar_window(settings);
     let window = WebviewWindowBuilder::new(handle, LABEL, tauri::WebviewUrl::App("index.html".into()))
+        .disable_drag_drop_handler()
         .title("日历视图")
         .inner_size(width, height)
         .min_inner_size(720.0, 480.0)

@@ -30,6 +30,7 @@ pub fn show(
     let window = match handle.get_webview_window(LABEL) {
         Some(window) => window,
         None => WebviewWindowBuilder::new(handle, LABEL, tauri::WebviewUrl::App("index.html".into()))
+            .disable_drag_drop_handler()
             .title("LiteDo")
             .decorations(false)
             .resizable(false)

@@ -963,6 +963,7 @@ pub async fn note_window_open(app: AppHandle, id: String, db: State<'_, Db>) -> 
         serde_json::to_string(&id).unwrap_or_else(|_| "\"\"".into())
     );
     tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .disable_drag_drop_handler()
         .title(format!("{} - LiteDo 便签", title))
         .inner_size(430.0, 560.0)
         .min_inner_size(300.0, 260.0)
