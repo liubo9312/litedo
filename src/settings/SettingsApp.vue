@@ -5,7 +5,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { checkForUpdate, installUpdate, relaunch } from '../lib/updater'
 import { api } from '../lib/api'
-import { DOCK_OPTIONS, type DockOption } from '../lib/dockOptions'
 import { PALETTE } from '../lib/palette'
 import { useCollections } from '../stores/collections'
 import { useDock } from '../stores/dock'
@@ -83,30 +82,11 @@ const ATTRIBUTION_OPTIONS = [
   { value: 'plan', label: '计划执行', def: false, hint: '逾期待办完成后，展示在原安排日期，适合对照计划' },
 ]
 
-const DOCK_HINTS: Record<string, string> = Object.fromEntries(DOCK_OPTIONS.map((o) => [o.side + '/' + o.mode, o.hint]))
 
 const TAB_SIZES = Array.from({ length: 8 }, (_, i) => 13 + i)
 const TAB_COUNTS = Array.from({ length: 18 }, (_, i) => 3 + i)
 const BODY_SIZES = Array.from({ length: 11 }, (_, i) => 10 + i)
 const UI_SIZES = Array.from({ length: 6 }, (_, i) => 12 + i)
-
-function dockValue(option: DockOption): string {
-  return option.side + '/' + option.mode
-}
-
-const currentDock = computed(() => DOCK_OPTIONS.find((o) => isCurrentDock(o)) ?? null)
-
-function isCurrentDock(option: DockOption): boolean {
-  const c = current.value
-  return !!c && c.dockSide === option.side && c.dockMode === option.mode
-}
-
-async function chooseDock(option: DockOption) {
-  if (isCurrentDock(option)) return
-  if (await ui.perform(() => settings.patch({ dockSide: option.side, dockMode: option.mode }))) {
-    await dock.load()
-  }
-}
 
 /** 贴边设置（本次更新）：方向和方式分开选，方式只有保留便签/隐藏两种 */
 async function setDockPart(key: 'dockSide' | 'dockMode', value: string) {
@@ -661,16 +641,11 @@ const DND_TIMES = Array.from({ length: 24 * 4 }, (_, i) => {
               <span>贴边方式</span>
               <Icon name="info" :size="12" class="info" />
             </div>
-            <select class="control" :value="current?.dockSide ?? 'right'" @change="setDockPart('dockSide', ($event.target as HTMLSelectElement).value)">
-              <option value="right">屏幕右边缘</option>
-              <option value="left">屏幕左边缘</option>
-              <option value="top">屏幕顶边缘</option>
-            </select>
             <select class="control" :value="current?.dockMode ?? 'tab'" @change="setDockPart('dockMode', ($event.target as HTMLSelectElement).value)">
               <option value="tab">贴边保留便签</option>
               <option value="hidden">贴边隐藏</option>
             </select>
-            <p class="hint">{{ currentDock ? DOCK_HINTS[currentDock.side + '/' + currentDock.mode] : '' }}</p>
+            <p class="hint">贴边方向不用选：把面板拖到哪条屏幕边缘，就会自动贴到哪边。这里只决定收起后保留便签还是整个隐藏。</p>
             <p class="row-label"><span>展开方式</span></p>
             <select class="control" :value="current?.expandMode ?? 'hover'" @change="setExpandMode(($event.target as HTMLSelectElement).value as 'hover' | 'click')">
               <option value="hover">鼠标移入展开</option>

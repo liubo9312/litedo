@@ -129,7 +129,7 @@ async function drop(day: string, todo: Todo, event: DragEvent) {
 }
 
 /** 段内空白处也可落下（本次更新）：拖动经过行间空隙不再显示禁用图标 */
-function dayDragOver(event: DragEvent, day: string) {
+function dayDragOver(event: DragEvent) {
   if (!dragId.value) return
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
@@ -204,7 +204,14 @@ onUnmounted(() => {
       <button class="report" title="复制本周文字版周报" @click="copyWeekReport">归纳</button>
     </header>
 
-    <section v-for="day in days" :key="day" class="day" :class="{ today: isToday(day) }">
+    <section
+      v-for="day in days"
+      :key="day"
+      class="day"
+      :class="{ today: isToday(day) }"
+      @dragover="dayDragOver($event)"
+      @drop="dayDrop($event, day)"
+    >
       <header class="day-head">
         <span class="day-label" :class="{ weekend: [5, 6].includes(parseDate(day).getDay()) }">{{ dayTitle(day) }}</span>
         <span v-if="isToday(day)" class="today-chip">今天</span>
@@ -217,7 +224,7 @@ onUnmounted(() => {
         <input v-model="newText" class="day-input" :placeholder="`添加${Number(day.slice(5, 7))}月${Number(day.slice(8, 10))}日待办`" maxlength="200" />
         <button class="day-send" type="submit" :disabled="!newText.trim()"><Icon name="send" :size="14" /></button>
       </form>
-      <div v-if="byDay(day).length" class="day-todos" @dragover="dayDragOver($event, day)" @drop="dayDrop($event, day)">
+      <div v-if="byDay(day).length" class="day-todos">
         <TodoRow
           v-for="(t, index) in byDay(day)"
           :key="t.id"

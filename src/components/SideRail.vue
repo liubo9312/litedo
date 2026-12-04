@@ -406,6 +406,26 @@ const groupTabs = computed(() => notes.groups.filter((g) => g.pinned))
 // 新增便签弹窗（本次更新）：和便签库的新增便签同一个弹窗，可填名称/类型/分组
 const createOpen = ref(false)
 
+// 点击展开（本次更新）：「点击便签展开」模式下，收起状态快速点按页签 = 展开。
+// 收起时页签带 data-tauri-drag-region，按下会进入窗口拖动，click 事件可能被吞，
+// 所以用 pointerdown/up 判定：400ms 内、位移小于 8px 的按放视为一次点击。
+let railDownAt = 0
+let railDownX = 0
+let railDownY = 0
+
+function railPointerdown(event: PointerEvent) {
+  railDownAt = Date.now()
+  railDownX = event.clientX
+  railDownY = event.clientY
+}
+
+function railPointerup(event: PointerEvent) {
+  if (!dock.collapsed || settings.current?.expandMode !== 'click') return
+  if (Date.now() - railDownAt > 400) return
+  if (Math.hypot(event.clientX - railDownX, event.clientY - railDownY) > 8) return
+  void dock.expand()
+}
+
 async function onCreated(noteId: string) {
   createOpen.value = false
   await notes.load()
@@ -454,7 +474,7 @@ onUnmounted(() => notes.stop())
 </script>
 
 <template>
-  <nav class="rail" :class="[side, { floating }]" :data-tauri-drag-region="draggable" @click="dock.expand()" @contextmenu.prevent="openWidthMenu($event)">
+  <nav class="rail" :class="[side, { floating }]" :data-tauri-drag-region="draggable" @click="dock.expand()" @contextmenu.prevent="openWidthMenu($event)" @pointerdown="railPointerdown" @pointerup="railPointerup">
     <span v-if="side !== 'top'" class="resize-handle" :class="side" title="拖动调整页签栏宽度" @pointerdown.prevent="startResize" />
     <button class="tab category short" :class="{ active: onTodos }" title="待办" :data-tauri-drag-region="draggable" @click="todosClick" @contextmenu.stop.prevent="openTabMenu($event, 'other')">
       待办
