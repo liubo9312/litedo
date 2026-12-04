@@ -430,7 +430,7 @@ fn collect_step_reminders(
     for s in steps {
         if let Some(at) = &s.remind_at {
             let at_n = norm_minute(at);
-            if at_n.as_str() <= now.as_str() {
+            if at_n.as_str() <= now {
                 let key = format!("{}::{}", todo_id, s.id);
                 let handled: bool = conn
                     .query_row(
