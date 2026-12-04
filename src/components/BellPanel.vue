@@ -31,6 +31,8 @@ onMounted(load)
 
 async function load() {
   items.value = await api.todos.remindersDue()
+  // 本次更新：消息中心的增减立即同步铃铛角标（不等下一轮 60 秒轮询）
+  ui.badge = items.value.length
 }
 
 /** 原定的提醒时间：今天显示时刻，跨天带上日期 */

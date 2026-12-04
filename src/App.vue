@@ -205,6 +205,10 @@ function onReminderDone() {
   const item = reminderTodo.value
   if (!item) return
   settleReminder(item)
+  // 稍后10分钟（提醒离开到期列表）：角标立即同步，不等下一轮轮询
+  void invokeListReminders().then((due) => {
+    ui.badge = due.length
+  })
 }
 
 onUnmounted(() => {
