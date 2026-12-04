@@ -341,6 +341,15 @@ export interface Settings {
   calendar: CalendarSettings
 }
 
+/** 到点提醒的一条（本次更新）：顶层待办或子任务 */
+export interface RemindItem {
+  todoId: string
+  /** 子任务提醒时为子任务 id */
+  stepId: string | null
+  title: string
+  remindAt: string
+}
+
 /**
  * 主面板的贴边状态。贴边方式一共六种：左、右、顶部 × 保留页签、完全隐藏。
  * 保留页签：收起后窗口缩到只剩页签栏那一条，鼠标移上去展开（原版是点击页签）。

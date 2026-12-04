@@ -5,7 +5,7 @@ import { titleToPlain } from '../lib/titleFormat'
 // 没有消息时是睡着的猫（CT-12）。
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../lib/api'
-import type { Todo } from '../types'
+import type { RemindItem, Step, TodoView } from '../types'
 import { useTodos } from '../stores/todos'
 import { useUi } from '../stores/ui'
 import CatFace from './CatFace.vue'
@@ -16,7 +16,7 @@ const emit = defineEmits<{ close: [] }>()
 const todos = useTodos()
 const ui = useUi()
 
-const items = ref<Todo[]>([])
+const items = ref<RemindItem[]>([])
 const snoozeOpen = ref<string | null>(null) // 正在展开“再提醒”菜单的那条
 const busy = ref(false)
 
@@ -34,13 +34,13 @@ async function load() {
 }
 
 /** 原定的提醒时间：今天显示时刻，跨天带上日期 */
-function originalTime(todo: Todo): string {
-  if (!todo.remindAt) return ''
+function originalTime(item: RemindItem): string {
+  if (!item.remindAt) return ''
   const today = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
   const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`
-  const day = todo.remindAt.slice(0, 10)
-  const time = todo.remindAt.slice(11, 16)
+  const day = item.remindAt.slice(0, 10)
+  const time = item.remindAt.slice(11, 16)
   return day === todayStr ? time : `${Number(day.slice(5, 7))}月${Number(day.slice(8, 10))}日 ${time}`
 }
 
@@ -51,21 +51,20 @@ function nextAt(minutes: number): string {
   return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())} ${pad(target.getHours())}:${pad(target.getMinutes())}`
 }
 
-async function dismiss(todo: Todo) {
-  if (!todo.remindAt) return
+async function dismiss(item: RemindItem) {
   busy.value = true
   try {
-    await ui.perform(() => api.todos.dismissReminder(todo.id, todo.remindAt!))
+    await ui.perform(() => api.todos.dismissReminder(item.todoId, item.remindAt, item.stepId))
     await load()
   } finally {
     busy.value = false
   }
 }
 
-async function snooze(todo: Todo, minutes: number) {
+async function snooze(item: RemindItem, minutes: number) {
   busy.value = true
   try {
-    await ui.perform(() => api.todos.snoozeReminder(todo.id, nextAt(minutes)))
+    await ui.perform(() => api.todos.snoozeReminder(item.todoId, nextAt(minutes), item.stepId))
     snoozeOpen.value = null
     await load()
     ui.notify('提醒已往后推')
@@ -74,10 +73,25 @@ async function snooze(todo: Todo, minutes: number) {
   }
 }
 
-async function complete(todo: Todo) {
+/** 完成：顶层待办直接勾完成；子任务把它勾成已完成 */
+async function complete(item: RemindItem) {
   busy.value = true
   try {
-    await ui.perform(() => api.todos.setDone(todo.id, true))
+    if (item.stepId) {
+      const all = await api.todos.list('all' as TodoView)
+      const parent = all.find((t) => t.id === item.todoId)
+      if (parent) {
+        const flip = (steps: Step[]): Step[] =>
+          steps.map((s) =>
+            s.id === item.stepId
+              ? { ...s, done: true, autoDone: s.autoDone }
+              : { ...s, children: flip(s.children) },
+          )
+        await api.todos.update(item.todoId, { steps: flip(parent.steps) })
+      }
+    } else {
+      await api.todos.setDone(item.todoId, true)
+    }
     await load()
     await todos.load()
   } finally {
@@ -85,10 +99,21 @@ async function complete(todo: Todo) {
   }
 }
 
-/** “打开”：定位到这条待办 */
-function locate(todo: Todo) {
+/** “打开”：定位到这条待办（子任务提醒定位到其父待办） */
+async function locate(item: RemindItem) {
   emit('close')
-  void todos.locate(todo)
+  try {
+    const all = await api.todos.list('all' as TodoView)
+    const parent = all.find((t) => t.id === item.todoId)
+    if (parent) {
+      ui.openEditor(parent, item.stepId ?? undefined)
+      return
+    }
+  } catch {
+    /* 回退到定位 */
+  }
+  const todo = todos.items.find((t) => t.id === item.todoId)
+  if (todo) void todos.locate(todo)
 }
 
 const heading = computed(() => `${items.value.length} 条提醒`)
@@ -99,23 +124,23 @@ const heading = computed(() => `${items.value.length} 条提醒`)
     <template v-if="items.length">
       <p class="head">{{ heading }}</p>
       <div class="list">
-        <div v-for="todo in items" :key="todo.id" class="msg">
-          <p class="msg-title" :title="titleToPlain(todo.title)">{{ titleToPlain(todo.title) }}</p>
-          <p class="msg-time">原定提醒时间：{{ originalTime(todo) }}</p>
+        <div v-for="item in items" :key="item.todoId + (item.stepId ?? '')" class="msg">
+          <p class="msg-title" :title="titleToPlain(item.title)">{{ titleToPlain(item.title) }}</p>
+          <p class="msg-time">原定提醒时间：{{ originalTime(item) }}</p>
           <div class="msg-actions">
             <div class="snooze-wrap">
-              <button class="msg-btn" :disabled="busy" @click="snoozeOpen = snoozeOpen === todo.id ? null : todo.id">
+              <button class="msg-btn" :disabled="busy" @click="snoozeOpen = snoozeOpen === item.todoId ? null : item.todoId">
                 再提醒
               </button>
-              <div v-if="snoozeOpen === todo.id" class="snooze-menu">
-                <button v-for="option in SNOOZES" :key="option.minutes" class="snooze-item" :disabled="busy" @click="snooze(todo, option.minutes)">
+              <div v-if="snoozeOpen === item.todoId" class="snooze-menu">
+                <button v-for="option in SNOOZES" :key="option.minutes" class="snooze-item" :disabled="busy" @click="snooze(item, option.minutes)">
                   {{ option.label }}
                 </button>
               </div>
             </div>
-            <button class="msg-btn" :disabled="busy" @click="dismiss(todo)">忽略</button>
-            <button class="msg-btn" :disabled="busy" @click="locate(todo)">打开</button>
-            <button class="msg-btn primary" :disabled="busy" @click="complete(todo)">完成</button>
+            <button class="msg-btn" :disabled="busy" @click="dismiss(item)">忽略</button>
+            <button class="msg-btn" :disabled="busy" @click="locate(item)">打开</button>
+            <button class="msg-btn primary" :disabled="busy" @click="complete(item)">完成</button>
           </div>
         </div>
       </div>

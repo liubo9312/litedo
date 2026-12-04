@@ -4,17 +4,23 @@
 import { titleToPlain } from '../lib/titleFormat'
 import { api } from '../lib/api'
 import { useUi } from '../stores/ui'
-import type { Todo } from '../types'
+import type { RemindItem, TodoView } from '../types'
 
-const props = defineProps<{ todo: Todo }>()
+const props = defineProps<{ item: RemindItem }>()
 const emit = defineEmits<{ done: [handled: boolean] }>()
 
 const ui = useUi()
 
-/** 更多：打开这条待办的编辑窗 */
-function more() {
-  ui.openEditor(props.todo)
+/** 更多：打开这条提醒对应的待办编辑窗（子任务提醒会打开其父待办的子任务编辑） */
+async function more() {
   emit('done', false)
+  try {
+    const todos = await api.todos.list('all' as TodoView)
+    const parent = todos.find((t) => t.id === props.item.todoId)
+    if (parent) ui.openEditor(parent, props.item.stepId ?? undefined)
+  } catch {
+    /* 打不开就算了 */
+  }
 }
 
 /** 稍后10分钟：把提醒时刻推后 10 分钟 */
@@ -22,7 +28,7 @@ async function snooze10() {
   const target = new Date(Date.now() + 10 * 60_000)
   const pad = (n: number) => String(n).padStart(2, '0')
   const at = `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())} ${pad(target.getHours())}:${pad(target.getMinutes())}`
-  await api.todos.snoozeReminder(props.todo.id, at)
+  await api.todos.snoozeReminder(props.item.todoId, at, props.item.stepId)
   emit('done', true)
 }
 
@@ -36,7 +42,7 @@ function ack() {
   <div class="rd-scrim" @click.self="ack">
     <div class="rd-card">
       <p class="rd-title"><span class="rd-ic">❕</span>待办提醒</p>
-      <p class="rd-body" :title="titleToPlain(todo.title)">{{ titleToPlain(todo.title) }}</p>
+      <p class="rd-body" :title="titleToPlain(item.title)">{{ titleToPlain(item.title) }}</p>
       <div class="rd-foot">
         <button class="rd-btn" @click="more">更多</button>
         <button class="rd-btn" @click="snooze10">稍后10分钟</button>

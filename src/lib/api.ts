@@ -19,6 +19,7 @@ export interface SearchRow {
 import { invoke } from '@tauri-apps/api/core'
 import type {
   CalendarCounts,
+  RemindItem,
   TodoTemplate,
   Note,
   NoteGroup,
@@ -62,9 +63,11 @@ export const api = {
     overdueAsk: () => call<Todo[]>('overdue_ask_list'),
     setOverdueKept: (id: string, kept: boolean) => call<void>('todo_set_overdue_kept', { id, kept }),
     /** 到点还没处理的提醒（B-05 消息中心） */
-    remindersDue: () => call<Todo[]>('reminders_due'),
-    dismissReminder: (id: string, remindAt: string) => call<void>('reminder_dismiss', { id, remindAt }),
-    snoozeReminder: (id: string, nextAt: string) => call<void>('reminder_snooze', { id, nextAt }),
+    remindersDue: () => call<RemindItem[]>('reminders_due'),
+    dismissReminder: (id: string, remindAt: string, stepId?: string | null) =>
+      call<void>('reminder_dismiss', { id, remindAt, stepId: stepId ?? null }),
+    snoozeReminder: (id: string, nextAt: string, stepId?: string | null) =>
+      call<void>('reminder_snooze', { id, nextAt, stepId: stepId ?? null }),
     remove: (id: string) => call<void>('todo_delete', { id }),
     restore: (id: string) => call<void>('todo_restore', { id }),
     purge: (id: string) => call<void>('todo_purge', { id }),

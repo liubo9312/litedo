@@ -398,17 +398,102 @@ pub fn set_overdue_kept(conn: &Connection, id: &str, kept: bool) -> AppResult<()
     Ok(())
 }
 
+/// 消息中心/提醒弹窗的一条（本次更新：含子任务的提醒）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemindItem {
+    pub todo_id: String,
+    /// Some = 子任务的提醒
+    pub step_id: Option<String>,
+    pub title: String,
+    pub remind_at: String,
+}
+
+/// 提醒时刻归一到「YYYY-MM-DD HH:mm」再比较（生成端格式不一）。
+fn norm_minute(at: &str) -> String {
+    let mut t = at.to_string();
+    if t.len() >= 16 {
+        t = t[..16].to_string();
+    }
+    t.replace('T', " ")
+}
+
+/// 递归收集一条待办里到点的子任务提醒。
+/// 子任务的提醒日志键为「todo_id::step_id」，避免和顶层提醒、同时刻的其他子任务互相干扰。
+fn collect_step_reminders(
+    conn: &Connection,
+    todo_id: &str,
+    steps: &[Step],
+    now: &str,
+    out: &mut Vec<RemindItem>,
+) {
+    for s in steps {
+        if let Some(at) = &s.remind_at {
+            let at_n = norm_minute(at);
+            if at_n.as_str() <= now.as_str() {
+                let key = format!("{}::{}", todo_id, s.id);
+                let handled: bool = conn
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM reminder_log r WHERE r.todo_id = ?1 AND r.remind_at = ?2)",
+                        params![key, at_n],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(false);
+                if !handled {
+                    out.push(RemindItem {
+                        todo_id: todo_id.to_string(),
+                        step_id: Some(s.id.clone()),
+                        title: s.title.clone(),
+                        remind_at: at_n,
+                    });
+                }
+            }
+        }
+        collect_step_reminders(conn, todo_id, &s.children, now, out);
+    }
+}
+
 /// 到点还没处理的提醒（B-05 消息中心）。启动或打开面板时都能查到错过没投递的。
 /// remind_at 可能带秒、用 T 分隔（后端生成）或空格到分（前端生成），统一裁到分再比较。
-pub fn due_reminders(conn: &Connection) -> AppResult<Vec<Todo>> {
-    let now = Local::now().format("%Y-%m-%d %H:%M").to_string();
-    query(
+/// 本次更新：子任务的提醒（存于 steps_json）也会被收集。
+pub fn due_reminders(conn: &Connection) -> AppResult<Vec<RemindItem>> {
+    let now = norm_minute(&Local::now().format("%Y-%m-%d %H:%M").to_string());
+    let mut out: Vec<RemindItem> = Vec::new();
+
+    // 顶层待办的提醒
+    let rows = query(
         conn,
         "t.deleted_at IS NULL AND t.is_done = 0 AND t.remind_at IS NOT NULL
             AND replace(substr(t.remind_at, 1, 16), 'T', ' ') <= ?1
             AND NOT EXISTS (SELECT 1 FROM reminder_log r WHERE r.todo_id = t.id AND r.remind_at = t.remind_at)",
         &[&now],
-    )
+    )?;
+    for t in rows {
+        let at = t.remind_at.clone().unwrap_or_default();
+        out.push(RemindItem {
+            todo_id: t.id.clone(),
+            step_id: None,
+            title: t.title.clone(),
+            remind_at: norm_minute(&at),
+        });
+    }
+
+    // 子任务的提醒：扫 steps_json（本次更新）
+    let sql = "SELECT id, steps_json FROM todos WHERE deleted_at IS NULL AND is_done = 0 AND steps_json LIKE '%remind_at%'";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt
+        .query_map([], |row| {
+            let id: String = row.get(0)?;
+            let json: String = row.get(1)?;
+            Ok((id, json))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, json) in rows {
+        if let Ok(steps) = serde_json::from_str::<Vec<Step>>(&json) {
+            collect_step_reminders(conn, &id, &steps, &now, &mut out);
+        }
+    }
+    Ok(out)
 }
 
 /// 记一条提醒已处理（忽略、再提醒、完成之后都不再回到列表）。
@@ -422,18 +507,57 @@ pub fn log_reminder(conn: &Connection, id: &str, remind_at: &str) -> AppResult<(
 
 /// “再提醒”：这一条记成已处理，把待办上的提醒时间改到新的时刻。
 pub fn snooze_reminder(conn: &Connection, id: &str, next_at: &str) -> AppResult<()> {
-    let remind_at: Option<String> = conn
-        .query_row("SELECT remind_at FROM todos WHERE id = ?1", params![id], |row| row.get(0))
-        .optional()?
-        .flatten();
-    if let Some(at) = remind_at {
-        log_reminder(conn, id, &at)?;
+    snooze_reminder_for(conn, id, None, next_at)
+}
+
+/// 完整版（本次更新）：step_id 为空是顶层待办；有值则把该子任务的提醒时刻挪到新的时刻。
+pub fn snooze_reminder_for(conn: &Connection, id: &str, step_id: Option<&str>, next_at: &str) -> AppResult<()> {
+    match step_id {
+        None => {
+            let remind_at: Option<String> = conn
+                .query_row("SELECT remind_at FROM todos WHERE id = ?1", params![id], |row| row.get(0))
+                .optional()?
+                .flatten();
+            if let Some(at) = remind_at {
+                log_reminder(conn, id, &at)?;
+            }
+            conn.execute(
+                "UPDATE todos SET remind_at = ?1, updated_at = ?2 WHERE id = ?3",
+                params![next_at, now_stamp(), id],
+            )?;
+            Ok(())
+        }
+        Some(sid) => {
+            // 子任务：把 steps_json 里对应子任务的 remind_at 改到新时刻，旧的记成已处理
+            let key = format!("{}::{}", id, sid);
+            let json: String = conn
+                .query_row("SELECT steps_json FROM todos WHERE id = ?1", params![id], |row| row.get(0))
+                .optional()?
+                .unwrap_or_else(|| "[]".into());
+            let mut steps: Vec<Step> = serde_json::from_str(&json).unwrap_or_default();
+            fn walk(steps: &mut Vec<Step>, id: &str, at: &str) -> bool {
+                for s in steps.iter_mut() {
+                    if s.id == id {
+                        s.remind_at = Some(at.to_string());
+                        return true;
+                    }
+                    if walk(&mut s.children, id, at) {
+                        return true;
+                    }
+                }
+                false
+            }
+            if !walk(&mut steps, sid, next_at) {
+                return Ok(());
+            }
+            log_reminder(conn, &key, &next_at)?;
+            conn.execute(
+                "UPDATE todos SET steps_json = ?1 WHERE id = ?2",
+                params![serde_json::to_string(&steps)?, id],
+            )?;
+            Ok(())
+        }
     }
-    conn.execute(
-        "UPDATE todos SET remind_at = ?1, updated_at = ?2 WHERE id = ?3",
-        params![next_at, now_stamp(), id],
-    )?;
-    Ok(())
 }
 
 /// 五个入口和回收站看到的待办（TD-01）。

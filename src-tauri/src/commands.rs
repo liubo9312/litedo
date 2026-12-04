@@ -140,22 +140,27 @@ pub fn overdue_ask_list(db: State<'_, Db>) -> AppResult<Vec<Todo>> {
 
 /// 到点还没处理的提醒。
 #[tauri::command]
-pub fn reminders_due(db: State<'_, Db>) -> AppResult<Vec<Todo>> {
+pub fn reminders_due(db: State<'_, Db>) -> AppResult<Vec<todos::RemindItem>> {
     db.read(todos::due_reminders)
 }
 
 /// 忽略一条提醒。
 #[tauri::command]
-pub fn reminder_dismiss(id: String, remind_at: String, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
-    db.write(|conn| todos::log_reminder(conn, &id, &remind_at))?;
+pub fn reminder_dismiss(id: String, remind_at: String, step_id: Option<String>, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+    // 子任务提醒的日志键带 step_id，避免和顶层提醒互相覆盖
+    let key = match &step_id {
+        Some(sid) => format!("{}::{}", id, sid),
+        None => id.clone(),
+    };
+    db.write(|conn| todos::log_reminder(conn, &key, &remind_at))?;
     todos_changed(&app);
     Ok(())
 }
 
 /// “再提醒”：把待办的提醒时间挪到新的时刻。
 #[tauri::command]
-pub fn reminder_snooze(id: String, next_at: String, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
-    db.write(|conn| todos::snooze_reminder(conn, &id, &next_at))?;
+pub fn reminder_snooze(id: String, next_at: String, step_id: Option<String>, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+    db.write(|conn| todos::snooze_reminder_for(conn, &id, step_id.as_deref(), &next_at))?;
     todos_changed(&app);
     Ok(())
 }

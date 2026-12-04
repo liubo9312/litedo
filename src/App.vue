@@ -25,7 +25,7 @@ import { useUi } from './stores/ui'
 import { useTodos } from './stores/todos'
 import ContextMenu from './components/ContextMenu.vue'
 import ReminderDialog from './components/ReminderDialog.vue'
-import type { Todo } from './types'
+import type { RemindItem } from './types'
 import QuadrantView from './components/QuadrantView.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import MainNav from './components/MainNav.vue'
@@ -202,9 +202,9 @@ async function closeOverdueAsk() {
 
 /** 到点提醒弹窗收起（知道了/更多）：30 分钟内不再重复弹同一条 */
 function onReminderDone() {
-  const t = reminderTodo.value
-  if (!t) return
-  settleReminder(t)
+  const item = reminderTodo.value
+  if (!item) return
+  settleReminder(item)
 }
 
 onUnmounted(() => {
@@ -237,12 +237,12 @@ function inDnd(now: Date, start: string, end: string): boolean {
 
 // 到点提醒弹窗（本次更新，对齐原版）：不受系统通知开关影响，到点必弹；
 // 「知道了」先收起，同一条 30 分钟内不重复弹（之后会再提醒，直到在消息中心处理）。
-const reminderTodo = ref<Todo | null>(null)
+const reminderTodo = ref<RemindItem | null>(null)
 const reminderAckAt = new Map<string, number>()
 
-function settleReminder(todo: Todo) {
+function settleReminder(item: RemindItem) {
   reminderTodo.value = null
-  reminderAckAt.set(todo.id + '|' + (todo.remindAt ?? ''), Date.now())
+  reminderAckAt.set(item.todoId + '|' + (item.stepId ?? '') + '|' + item.remindAt, Date.now())
 }
 
 async function reminderTick() {
@@ -251,8 +251,8 @@ async function reminderTick() {
     const cfg = settings.current
     ui.badge = due.length
     if (due.length) {
-      const first = [...due].sort((a, b) => (a.remindAt ?? '').localeCompare(b.remindAt ?? ''))[0]
-      const key = first.id + '|' + (first.remindAt ?? '')
+      const first = [...due].sort((a, b) => a.remindAt.localeCompare(b.remindAt))[0]
+      const key = first.todoId + '|' + (first.stepId ?? '') + '|' + first.remindAt
       if (!reminderTodo.value && Date.now() - (reminderAckAt.get(key) ?? 0) > 30 * 60_000) {
         reminderTodo.value = first
         void playRemindSound(settings.current?.remindSound || 'ring-default')
@@ -262,14 +262,14 @@ async function reminderTick() {
         const now = new Date()
         if (!inDnd(now, cfg.dndStart ?? '22:00', cfg.dndEnd ?? '08:00')) {
           const today = now.toISOString().slice(0, 10)
-          const fresh = due.filter((t) => !notifiedReminders.has(t.id) && (t.remindAt ?? '').slice(0, 10) === today)
+          const fresh = due.filter((t) => !notifiedReminders.has(t.todoId) && (t.remindAt ?? '').slice(0, 10) === today)
           if (fresh.length) {
             const { isPermissionGranted, requestPermission, sendNotification } = await import('@tauri-apps/plugin-notification')
             let granted = await isPermissionGranted()
             if (!granted) granted = (await requestPermission()) === 'granted'
             if (granted) {
               for (const t of fresh) {
-                notifiedReminders.add(t.id)
+                notifiedReminders.add(t.todoId)
                 sendNotification({ title: 'LiteDo 提醒', body: t.title })
               }
             }
@@ -394,7 +394,7 @@ const shellClass = computed(() => [
   <ConfirmDialog />
   <TodoEditDialog v-if="ui.editor" :todo="ui.editor.todo" :parent-id="ui.editor.parentId" @close="ui.closeEditor()" />
   <OverdueAskDialog v-if="overdueAsk" @close="closeOverdueAsk" />
-  <ReminderDialog v-if="reminderTodo" :todo="reminderTodo" @done="onReminderDone" />
+  <ReminderDialog v-if="reminderTodo" :item="reminderTodo" @done="onReminderDone" />
   <CompletionAnim v-if="ui.completion" :anim="settings.current?.completionAnim || 'cat'" :todo-id="ui.completion.todoId" @done="ui.completion = null" />
   <Onboarding v-if="settingsLoaded && settings.current && !settings.current.onboarded" @done="ui.perform(() => settings.patch({ onboarded: true }))" />
   <DataLocAsk v-if="settingsLoaded && settings.current?.onboarded && !settings.current.dataLocAsked" @done="ui.perform(() => settings.patch({ dataLocAsked: true }))" />
