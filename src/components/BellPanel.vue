@@ -134,8 +134,14 @@ const heading = computed(() => `${items.value.length} 条提醒`)
               <button class="msg-btn" :disabled="busy" @click="snoozeOpen = snoozeOpen === item.todoId ? null : item.todoId">
                 再提醒
               </button>
-              <div v-if="snoozeOpen === item.todoId" class="snooze-menu">
-                <button v-for="option in SNOOZES" :key="option.minutes" class="snooze-item" :disabled="busy" @click="snooze(item, option.minutes)">
+              <div v-if="snoozeOpen === item.todoId" class="snooze-inline">
+                <button
+                  v-for="option in SNOOZES"
+                  :key="option.minutes"
+                  class="snooze-item"
+                  :disabled="busy"
+                  @click="snooze(item, option.minutes)"
+                >
                   {{ option.label }}
                 </button>
               </div>
@@ -237,28 +243,27 @@ const heading = computed(() => `${items.value.length} 条提醒`)
   position: relative;
 }
 
-.snooze-menu {
-  position: absolute;
-  top: calc(24px * var(--scale));
-  left: 0;
-  z-index: 30;
-  min-width: calc(84px * var(--scale));
-  padding: calc(4px * var(--scale));
-  border: 1px solid var(--line);
-  border-radius: calc(8px * var(--scale));
-  background: var(--surface-raised);
-  box-shadow: 0 calc(10px * var(--scale)) calc(24px * var(--scale)) var(--shadow);
+/* 就地展开（本次更新）：不再用下拉浮层，避免被消息面板的滚动区裁剪 */
+.snooze-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(4px * var(--scale));
+  margin-top: calc(6px * var(--scale));
 }
 
 .snooze-item {
-  display: block;
-  width: 100%;
-  height: calc(26px * var(--scale));
+  flex: 1 1 calc(50% - 4px);
+  min-height: calc(26px * var(--scale));
   padding: 0 calc(8px * var(--scale));
+  border: 1px solid var(--line);
   border-radius: calc(6px * var(--scale));
   color: var(--text-1);
   font-size: calc(11px * var(--scale));
   text-align: left;
+}
+
+.snooze-item:hover {
+  background: var(--hover);
 }
 
 .snooze-item:hover {
