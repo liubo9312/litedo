@@ -146,7 +146,10 @@ function previewDot(skin: Skin) {
       >
         <Icon name="pin" />
       </button>
-      <button class="tool" title="提醒与消息" @click="toggle('bell', $event)"><Icon name="bell" /></button>
+      <button class="tool bell" title="提醒与消息" @click="toggle('bell', $event)">
+        <Icon name="bell" />
+        <span v-if="ui.badge > 0" class="bell-badge">{{ ui.badge > 99 ? '99+' : ui.badge }}</span>
+      </button>
       <button class="tool" title="外观：换皮肤、调透明度" @click="toggle('skin', $event)"><Icon name="hanger" /></button>
       <button class="tool" title="更多" @click="toggle('more', $event)"><Icon name="more" /></button>
       <button class="tool close" title="隐藏到托盘" @click="ui.perform(() => api.window.hide())"><Icon name="close" /></button>
@@ -267,6 +270,27 @@ function previewDot(skin: Skin) {
   flex: none;
   align-items: center;
   gap: 4px;
+}
+
+.tool.bell {
+  position: relative;
+}
+
+/* 铃铛未读角标（本次更新）：红底白字小圆点，显示到点未处理的提醒数 */
+.bell-badge {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--remind, #e05a5a);
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 14px;
+  text-align: center;
 }
 
 .tool {
