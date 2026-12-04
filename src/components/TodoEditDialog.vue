@@ -51,6 +51,7 @@ const dueDate = computed({
 const remindDate = ref(todo.value.remindAt?.slice(0, 10) ?? '')
 const remindClearConfirm = ref(false)
 const remindTime = ref(todo.value.remindAt?.slice(11, 16) ?? '')
+const remindWithTime = ref(!!todo.value.remindAt?.slice(11, 16))
 // 时间选择器（本次更新）：时/分下拉，替代手填
 const remindHour = computed({
   get: () => (remindTime.value.slice(0, 2) || '09'),
@@ -69,7 +70,6 @@ watch(remindWithTime, (v) => {
 })
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'))
 const MINUTE_OPTIONS = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'))
-const remindWithTime = ref(!!todo.value.remindAt?.slice(11, 16))
 
 const repeatRule = ref(todo.value.repeatRule ?? '')
 const REPEAT_OPTIONS: ReadonlyArray<{ value: string; label: string; hint: string; soon?: boolean }> = [
