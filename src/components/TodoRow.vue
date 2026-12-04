@@ -12,6 +12,7 @@ import { useSettings } from '../stores/settings'
 import { useTodos } from '../stores/todos'
 import { useUi } from '../stores/ui'
 import Icon from './Icon.vue'
+import { stepDragId, stepDragParentId, stepOverId, stepDragStart, stepDragStop } from '../lib/stepDrag'
 
 const props = withDefaults(
   defineProps<{
@@ -27,14 +28,101 @@ const props = withDefaults(
     dropBefore?: boolean
     /** 这一行正在被拖 */
     dragging?: boolean
+    /** 直接父的 id（子任务行用，本次更新）：同级子任务之间可拖动排序 */
+    parentId?: string | null
   }>(),
-  { number: null, rootId: null, level: 0, trash: false, dropBefore: false, dragging: false },
+  { number: null, rootId: null, level: 0, trash: false, dropBefore: false, dragging: false, parentId: null },
 )
 
-/** 拖动排序（F-05）的事件只从顶层待办发出；逻辑在列表那里 */
-const emit = defineEmits<{ dragstart: [e: DragEvent]; dragover: [e: DragEvent]; drop: [e: DragEvent]; dragend: [] }>()
+/**
+ * 拖动排序（F-05）：顶层待办的事件发给列表处理；
+ * 子任务（本次更新）在组件内自行排序同级兄弟，排好后向上 emit steps-update 落库。
+ */
+const emit = defineEmits<{
+  dragstart: [e: DragEvent]
+  dragover: [e: DragEvent]
+  drop: [e: DragEvent]
+  dragend: []
+  'steps-update': [parentId: string, steps: Step[]]
+}>()
 
 const todos = useTodos()
+
+// ---- 子任务拖拽排序（本次更新）：同级子任务之间按住拖动调整先后 ----
+
+function onDragStart(event: DragEvent) {
+  if (props.trash) return
+  if (isStep.value) {
+    stepDragStart(props.todo.id, props.parentId ?? null)
+    event.dataTransfer?.setData('text/plain', props.todo.id)
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+    return
+  }
+  if (props.todo.done) {
+    event.preventDefault()
+    return
+  }
+  emit('dragstart', event)
+}
+
+function onDragOver(event: DragEvent) {
+  if (props.trash || props.todo.done) return
+  if (isStep.value) {
+    // 只接受同父兄弟之间的排序拖动；悬停在自己（含自己的子任务区）不显禁用
+    if (!stepDragId.value || stepDragParentId.value !== (props.parentId ?? null)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    stepOverId.value = stepDragId.value === props.todo.id ? null : props.todo.id
+    return
+  }
+  // 子任务拖动悬到顶层行上：允许悬停（不显禁用），落下去无操作
+  if (stepDragId.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  emit('dragover', event)
+}
+
+function onDrop(event: DragEvent) {
+  if (props.trash || props.todo.done) return
+  if (isStep.value) {
+    if (!stepDragId.value || stepDragParentId.value !== (props.parentId ?? null)) return
+    if (stepDragId.value === props.todo.id) { stepDragStop(); return }
+    event.preventDefault()
+    event.stopPropagation()
+    const steps = [...props.todo.steps]
+    const from = steps.findIndex((s) => s.id === stepDragId.value)
+    const to = steps.findIndex((s) => s.id === props.todo.id)
+    if (from < 0 || to < 0) { stepDragStop(); return }
+    const [moved] = steps.splice(from, 1)
+    steps.splice(to, 0, moved)
+    stepDragStop()
+    emit('steps-update', props.todo.id, steps)
+    return
+  }
+  if (stepDragId.value) {
+    stepDragStop()
+    return
+  }
+  emit('drop', event)
+}
+
+function onDragEnd() {
+  if (isStep.value) {
+    stepDragStop()
+    return
+  }
+  emit('dragend')
+}
+
+function onChildStepsUpdate(childId: string, steps: Step[]) {
+  // 子任务的下级顺序变化：写回我对应的直接子任务，并继续向上传到视图
+  if (!props.todo.steps.some((s) => s.id === childId)) return
+  const newSteps = props.todo.steps.map((s) => (s.id === childId ? { ...s, children: steps } : s))
+  emit('steps-update', props.parentId ?? props.todo.id, newSteps)
+}
 
 // ---- E-10 标题文字格式：选中标题里的文字 → 右键 → 加粗/倾斜/下划线/颜色 ----
 const fmtMenu = ref<{ x: number; y: number; todo: Todo } | null>(null)
@@ -200,14 +288,14 @@ function asTodo(step: Step): Todo {
   <div class="item" :class="{ step: isStep }" :style="{ '--level': level }">
     <div
       class="row"
-      :class="{ done: todo.done, overdue, 'drop-before': dropBefore, dragging }"
+      :class="{ done: todo.done, overdue, 'drop-before': dropBefore || (isStep && stepOverId === props.todo.id), dragging }"
       :data-id="todo.id"
-      :draggable="!isStep && !trash"
+      :draggable="!trash"
       @contextmenu.prevent="!trash && ui.openMenu($event, todo, rootId ?? undefined)"
-      @dragstart="!isStep && emit('dragstart', $event)"
-      @dragover="!isStep && emit('dragover', $event)"
-      @drop="!isStep && emit('drop', $event)"
-      @dragend="!isStep && emit('dragend')"
+      @dragstart="onDragStart"
+      @dragover="onDragOver"
+      @drop="onDrop"
+      @dragend="onDragEnd"
     >
       <button v-if="hasSteps" class="chev" :title="expanded ? '收起子任务' : '展开子任务'" @click="expanded = !expanded">
         <Icon :name="expanded ? 'chevron-down' : 'chevron-right'" :size="12" />
@@ -271,8 +359,10 @@ function asTodo(step: Step): Todo {
         :key="step.id"
         :todo="asTodo(step)"
         :root-id="rootId ?? todo.id"
+        :parent-id="todo.id"
         :level="level + 1"
         :number="number ? `${number}.${index + 1}` : null"
+        @steps-update="onChildStepsUpdate"
       />
     </template>
     <!-- E-10 标题格式菜单 -->

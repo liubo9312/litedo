@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 待办列表（TD-08）：未完成（置顶的排最前）和已完成两段，都可以折叠。
 import { computed, ref } from 'vue'
-import type { Todo } from '../types'
+import { api } from '../lib/api'
+import type { Step, Todo } from '../types'
 import { useSettings } from '../stores/settings'
 import { useTodos } from '../stores/todos'
 import { useUi } from '../stores/ui'
@@ -121,6 +122,14 @@ async function pendingDrop() {
   await ui.perform(() => todos.reorder(ids))
 }
 
+/** 子任务排序落库（本次更新） */
+async function onStepsUpdate(parentId: string, steps: Step[]) {
+  await ui.perform(async () => {
+    await api.todos.update(parentId, { steps })
+    await todos.load()
+  })
+}
+
 /** 清除已完成（F-13）：把已完成的待办移到回收站，确认后执行，可从回收站恢复 */
 async function clearDone() {
   const done = todos.done
@@ -162,6 +171,7 @@ async function clearDone() {
             @dragover="dragOver($event, row.todo)"
             @drop="drop($event, row.todo)"
             @dragend="dragId = null; dropId = null"
+          @steps-update="onStepsUpdate"
           />
         </template>
       </section>

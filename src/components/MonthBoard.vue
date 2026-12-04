@@ -6,7 +6,7 @@ import { useSettings } from '../stores/settings'
 import { listen } from '@tauri-apps/api/event'
 import { api } from '../lib/api'
 import { addDays, addMonths, daysInMonth, monthEnd, monthStart, parseDate, todayString, weekdayIndex } from '../lib/date'
-import type { Todo } from '../types'
+import type { Step, Todo } from '../types'
 import { useUi } from '../stores/ui'
 import Icon from './Icon.vue'
 import TodoRow from './TodoRow.vue'
@@ -123,6 +123,14 @@ async function listDrop(event: DragEvent) {
   await ui.perform(() => api.todos.reorder(ids))
 }
 
+/** 子任务排序落库（本次更新） */
+async function onStepsUpdate(parentId: string, steps: Step[]) {
+  await ui.perform(async () => {
+    await api.todos.update(parentId, { steps })
+    await load()
+  })
+}
+
 /** 点年月：回到整月（原版 D-04） */
 function showWholeMonth() {
   selected.value = null
@@ -193,6 +201,7 @@ onUnmounted(() => {
         @dragover="dragOver($event, t)"
         @drop="drop(t, $event)"
         @dragend="dragId = null; dropId = null"
+        @steps-update="onStepsUpdate"
       />
       <p v-if="!shown.length" class="empty">这个范围没有待办</p>
     </div>

@@ -6,7 +6,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { api } from '../lib/api'
 import { addDays, parseDate, startOfWeek, todayString, toDateString, WEEKDAY_LABELS, weekdayIndex } from '../lib/date'
-import type { Todo } from '../types'
+import type { Step, Todo } from '../types'
 import { useUi } from '../stores/ui'
 import { useSettings } from '../stores/settings'
 import Icon from './Icon.vue'
@@ -168,6 +168,14 @@ async function addTodo(day: string) {
   await load()
 }
 
+/** 子任务排序落库（本次更新） */
+async function onStepsUpdate(parentId: string, steps: Step[]) {
+  await ui.perform(async () => {
+    await api.todos.update(parentId, { steps })
+    await load()
+  })
+}
+
 /** 本周归纳（TD-31 简化版）：生成文字版周报并复制到剪贴板 */
 async function copyWeekReport() {
   const lines: string[] = [`本周待办归纳（${rangeLabel.value}）`]
@@ -236,6 +244,7 @@ onUnmounted(() => {
           @dragover="dragOver($event, day, t)"
           @drop="drop(day, t, $event)"
           @dragend="dragId = null; dropId = null; dragDay = null"
+          @steps-update="onStepsUpdate"
         />
       </div>
       <p v-else class="day-empty">这一天没有安排</p>
