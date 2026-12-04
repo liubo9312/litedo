@@ -66,7 +66,12 @@ const remindMinute = computed({
   },
 })
 watch(remindWithTime, (v) => {
-  if (v && !remindTime.value) remindTime.value = '09:00'
+  // 默认时分以当前时间为准（本次更新）
+  if (v && !remindTime.value) {
+    const n = new Date()
+    const pad = (x: number) => String(x).padStart(2, '0')
+    remindTime.value = pad(n.getHours()) + ':' + pad(n.getMinutes())
+  }
 })
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'))
 const MINUTE_OPTIONS = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'))
