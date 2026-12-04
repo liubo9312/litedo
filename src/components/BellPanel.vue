@@ -130,25 +130,23 @@ const heading = computed(() => `${items.value.length} 条提醒`)
           <p class="msg-title" :title="titleToPlain(item.title)">{{ titleToPlain(item.title) }}</p>
           <p class="msg-time">原定提醒时间：{{ originalTime(item) }}</p>
           <div class="msg-actions">
-            <div class="snooze-wrap">
-              <button class="msg-btn" :disabled="busy" @click="snoozeOpen = snoozeOpen === item.todoId ? null : item.todoId">
-                再提醒
-              </button>
-              <div v-if="snoozeOpen === item.todoId" class="snooze-inline">
-                <button
-                  v-for="option in SNOOZES"
-                  :key="option.minutes"
-                  class="snooze-item"
-                  :disabled="busy"
-                  @click="snooze(item, option.minutes)"
-                >
-                  {{ option.label }}
-                </button>
-              </div>
-            </div>
+            <button class="msg-btn" :disabled="busy" @click="snoozeOpen = snoozeOpen === item.todoId ? null : item.todoId">
+              再提醒
+            </button>
             <button class="msg-btn" :disabled="busy" @click="dismiss(item)">忽略</button>
             <button class="msg-btn" :disabled="busy" @click="locate(item)">打开</button>
             <button class="msg-btn primary" :disabled="busy" @click="complete(item)">完成</button>
+          </div>
+          <div v-if="snoozeOpen === item.todoId" class="snooze-inline">
+            <button
+              v-for="option in SNOOZES"
+              :key="option.minutes"
+              class="snooze-item"
+              :disabled="busy"
+              @click="snooze(item, option.minutes)"
+            >
+              {{ option.label }}
+            </button>
           </div>
         </div>
       </div>
@@ -237,10 +235,6 @@ const heading = computed(() => `${items.value.length} 条提醒`)
 
 .msg-btn.primary:hover {
   background: color-mix(in srgb, var(--accent) 88%, #000000);
-}
-
-.snooze-wrap {
-  position: relative;
 }
 
 /* 就地展开（本次更新）：不再用下拉浮层，避免被消息面板的滚动区裁剪 */
