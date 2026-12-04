@@ -108,6 +108,18 @@ async function chooseDock(option: DockOption) {
   }
 }
 
+/** 贴边设置（本次更新）：方向和方式分开选，方式只有保留便签/隐藏两种 */
+async function setDockPart(key: 'dockSide' | 'dockMode', value: string) {
+  if (await ui.perform(() => settings.patch(key === 'dockSide' ? { dockSide: value as Settings['dockSide'] } : { dockMode: value as Settings['dockMode'] }))) {
+    await dock.load()
+  }
+}
+
+/** 展开方式（本次更新）：鼠标移入展开 / 点击展开 */
+async function setExpandMode(value: 'hover' | 'click') {
+  await ui.perform(() => settings.patch({ expandMode: value }))
+}
+
 function selectLabel<T extends string | number | null>(options: ReadonlyArray<{ value: T; label: string; def?: boolean }>, value: T | undefined): string {
   const found = options.find((o) => o.value === value)
   return found ? found.label + (found.def ? '（默认）' : '') : ''
@@ -649,10 +661,22 @@ const DND_TIMES = Array.from({ length: 24 * 4 }, (_, i) => {
               <span>贴边方式</span>
               <Icon name="info" :size="12" class="info" />
             </div>
-            <select class="control" :value="currentDock ? dockValue(currentDock) : ''" @change="chooseDock(DOCK_OPTIONS.find(o => dockValue(o) === ($event.target as HTMLSelectElement).value)!)">
-              <option v-for="option in DOCK_OPTIONS" :key="option.label" :value="dockValue(option)">{{ option.label }}</option>
+            <select class="control" :value="current?.dockSide ?? 'right'" @change="setDockPart('dockSide', ($event.target as HTMLSelectElement).value)">
+              <option value="right">屏幕右边缘</option>
+              <option value="left">屏幕左边缘</option>
+              <option value="top">屏幕顶边缘</option>
             </select>
-            <p class="hint">{{ currentDock ? DOCK_HINTS[dockValue(currentDock)] : '' }}收起后，鼠标移上去就展开</p>
+            <select class="control" :value="current?.dockMode ?? 'tab'" @change="setDockPart('dockMode', ($event.target as HTMLSelectElement).value)">
+              <option value="tab">贴边保留便签</option>
+              <option value="hidden">贴边隐藏</option>
+            </select>
+            <p class="hint">{{ currentDock ? DOCK_HINTS[currentDock.side + '/' + currentDock.mode] : '' }}</p>
+            <p class="row-label"><span>展开方式</span></p>
+            <select class="control" :value="current?.expandMode ?? 'hover'" @change="setExpandMode(($event.target as HTMLSelectElement).value as 'hover' | 'click')">
+              <option value="hover">鼠标移入展开</option>
+              <option value="click">点击便签展开</option>
+            </select>
+            <p class="hint">收起后重新打开面板的方式：移入页签立即展开，或点击页签才展开</p>
           </div>
 
           <div class="row">

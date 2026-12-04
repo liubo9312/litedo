@@ -81,7 +81,8 @@ function dragOver(event: DragEvent, todo: Todo) {
   if (!self) dropId.value = todo.id
 }
 
-async function drop(todo: Todo) {
+async function drop(todo: Todo, event: DragEvent) {
+  event.preventDefault()
   const id = dragId.value
   dragId.value = null
   dropId.value = null
@@ -101,6 +102,25 @@ function shift(months: number) {
 
 function pick(day: string) {
   selected.value = selected.value === day ? null : day
+}
+
+/** 列表空白处也可落下（本次更新）：拖到列表末尾 */
+function listDragOver(event: DragEvent) {
+  if (!dragId.value) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+}
+
+async function listDrop(event: DragEvent) {
+  if (event.defaultPrevented || !dragId.value) return
+  const id = dragId.value
+  dragId.value = null
+  dropId.value = null
+  const ids = shown.value.filter((t) => !t.done).map((t) => t.id)
+  if (!ids.includes(id)) return
+  ids.splice(ids.indexOf(id), 1)
+  ids.push(id)
+  await ui.perform(() => api.todos.reorder(ids))
 }
 
 /** 点年月：回到整月（原版 D-04） */
@@ -161,7 +181,7 @@ onUnmounted(() => {
       <span class="count">{{ shown.length }}</span>
     </div>
 
-    <div class="list">
+    <div class="list" @dragover="listDragOver" @drop="listDrop">
       <TodoRow
         v-for="(t, index) in shown"
         :key="t.id"
@@ -171,7 +191,7 @@ onUnmounted(() => {
         :dragging="dragId === t.id"
         @dragstart="dragStart(t, $event)"
         @dragover="dragOver($event, t)"
-        @drop="drop(t)"
+        @drop="drop(t, $event)"
         @dragend="dragId = null; dropId = null"
       />
       <p v-if="!shown.length" class="empty">这个范围没有待办</p>

@@ -7,6 +7,7 @@ import { api } from '../lib/api'
 import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import type { Note, NoteGroup } from '../types'
+import NoteCreateDialog from './NoteCreateDialog.vue'
 
 const notes = useNotes()
 const ui = useUi()
@@ -25,9 +26,6 @@ const cardMode = ref<'titleOnly' | 'titleContent' | 'list'>(
 
 // 新建便签弹窗
 const createOpen = ref(false)
-const createName = ref('')
-const createKind = ref<'doc' | 'timeline'>('doc')
-const createGroupId = ref<string>('')
 // 新建分组弹窗
 const groupOpen = ref(false)
 const groupName = ref('')
@@ -251,25 +249,12 @@ function setMode(m: 'titleOnly' | 'titleContent' | 'list') {
   modeOpen.value = false
 }
 
-async function createNote() {
-  const name = createName.value.trim()
-  if (!name) return
-  if (name.length > 20) {
-    ui.notify('便签名称最多 20 个字符')
-    return
-  }
-  const created = await api.notes.create(createKind.value, name)
-  if (createGroupId.value) {
-    await api.notes.setGroup(created.id, createGroupId.value)
-    // 分组内便签（本次更新）默认不上侧边页签：点分组进入查看，需要时再侧边显示
-    await api.notes.setSide(created.id, false)
-  }
+/** 创建成功（共享弹窗回调）：刷新并打开新便签 */
+async function onCreated(noteId: string) {
   createOpen.value = false
-  createName.value = ''
   await reload()
-  // 创建后会自动打开，可以立即开始记录
   ui.library = false
-  ui.noteId = created.id
+  ui.noteId = noteId
 }
 
 async function createGroup() {
@@ -466,33 +451,8 @@ async function sideAll(show: boolean) {
       <button v-for="g in visibleGroups" :key="'m' + g.id" class="lib-menu-item" :class="{ cur: noteMenu.note.groupId === g.id }" @click="nmMove(g.id)">{{ g.name }}</button>
     </div>
 
-    <!-- 新建便签 -->
-    <div v-if="createOpen" class="scrim" @click.self="createOpen = false">
-      <div class="dialog">
-        <div class="d-head"><b>新增便签</b><button class="d-x" @click="createOpen = false">×</button></div>
-        <p class="d-hint">创建后会自动打开，可以立即开始记录</p>
-        <label class="d-label">便签名称</label>
-        <input v-model="createName" class="d-input" maxlength="20" placeholder="便签3" @keydown.enter="createNote" />
-        <p class="d-hint2">最多20个字符，较长名称会在页签中分行显示</p>
-        <div class="kind-row">
-          <button class="kind" :class="{ on: createKind === 'doc' }" @click="createKind = 'doc'">
-            <b>普通便签</b><span>自由编辑的一篇文档</span>
-          </button>
-          <button class="kind" :class="{ on: createKind === 'timeline' }" @click="createKind = 'timeline'">
-            <b>时间轴便签</b><span>带时间的一条条记录</span>
-          </button>
-        </div>
-        <label class="d-label">所属分组</label>
-        <select v-model="createGroupId" class="d-select">
-          <option value="">不分组（便签库首页）</option>
-          <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
-        </select>
-        <div class="d-foot">
-          <button class="d-btn" @click="createOpen = false">取消</button>
-          <button class="d-btn primary" :disabled="!createName.trim()" @click="createNote">创建并打开</button>
-        </div>
-      </div>
-    </div>
+    <!-- 新建便签（共享弹窗） -->
+    <NoteCreateDialog v-if="createOpen" @close="createOpen = false" @created="onCreated" />
 
     <!-- 新建分组 -->
     <div v-if="groupOpen" class="scrim" @click.self="groupOpen = false">

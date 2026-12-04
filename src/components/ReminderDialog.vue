@@ -1,0 +1,123 @@
+<script setup lang="ts">
+// 到点提醒弹窗（本次更新，对齐原版）：提醒到点时弹出，可「更多」打开待办、
+// 「稍后10分钟」推迟、「知道了」先收起（30 分钟后会再提醒，直到在消息中心处理）。
+import { titleToPlain } from '../lib/titleFormat'
+import { api } from '../lib/api'
+import { useUi } from '../stores/ui'
+import type { Todo } from '../types'
+
+const props = defineProps<{ todo: Todo }>()
+const emit = defineEmits<{ done: [handled: boolean] }>()
+
+const ui = useUi()
+
+/** 更多：打开这条待办的编辑窗 */
+function more() {
+  ui.openEditor(props.todo)
+  emit('done', false)
+}
+
+/** 稍后10分钟：把提醒时刻推后 10 分钟 */
+async function snooze10() {
+  const target = new Date(Date.now() + 10 * 60_000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const at = `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())} ${pad(target.getHours())}:${pad(target.getMinutes())}`
+  await api.todos.snoozeReminder(props.todo.id, at)
+  emit('done', true)
+}
+
+/** 知道了：先收起，30 分钟后会再提醒（对齐原版的周期提醒） */
+function ack() {
+  emit('done', false)
+}
+</script>
+
+<template>
+  <div class="rd-scrim" @click.self="ack">
+    <div class="rd-card">
+      <p class="rd-title"><span class="rd-ic">❕</span>待办提醒</p>
+      <p class="rd-body" :title="titleToPlain(todo.title)">{{ titleToPlain(todo.title) }}</p>
+      <div class="rd-foot">
+        <button class="rd-btn" @click="more">更多</button>
+        <button class="rd-btn" @click="snooze10">稍后10分钟</button>
+        <button class="rd-btn primary" @click="ack">知道了</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.rd-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 96;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 16px 18px;
+  background: rgb(0 0 0 / 20%);
+}
+
+.rd-card {
+  width: min(480px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: calc(12px * var(--scale));
+  background: var(--surface-raised);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 25%);
+}
+
+.rd-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  color: var(--danger);
+  font-size: calc(12px * var(--scale));
+  font-weight: 700;
+}
+
+.rd-ic {
+  font-style: normal;
+}
+
+.rd-body {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: calc(13px * var(--scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rd-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.rd-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: calc(7px * var(--scale));
+  color: var(--text-2);
+  font-size: calc(11.5px * var(--scale));
+}
+
+.rd-btn:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.rd-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.rd-btn.primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, #000000);
+}
+</style>

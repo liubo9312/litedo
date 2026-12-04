@@ -370,6 +370,10 @@ fn default_display_mode() -> String {
     "default".into()
 }
 
+fn default_expand_mode() -> String {
+    "hover".into()
+}
+
 impl Default for CalendarSettings {
     fn default() -> Self {
         Self {
@@ -509,6 +513,9 @@ pub struct Settings {
     /// 便签库页签是否已隐藏（本次更新）：右键便签库隐藏，其他页签的右键菜单恢复
     #[serde(default)]
     pub library_hidden: bool,
+    /// 收起后的展开方式（本次更新）：hover 鼠标移入展开（默认）/ click 点击页签展开
+    #[serde(default = "default_expand_mode")]
+    pub expand_mode: String,
     /// 四象限的归类和筛选（P-03、P-04）
     #[serde(default)]
     pub quadrant: QuadrantSettings,
@@ -549,6 +556,7 @@ impl Default for Settings {
             shortcuts: ShortcutsSettings::default(),
             nav_hidden: Vec::new(),
             library_hidden: false,
+            expand_mode: default_expand_mode(),
             week_start: WeekStart::Mon,
             done_steps_end: true,
             show_details: false,
@@ -615,6 +623,9 @@ impl Settings {
         }
         if !matches!(self.calendar.display_mode.as_str(), "default" | "compact") {
             return fail("日历显示模式不对");
+        }
+        if !matches!(self.expand_mode.as_str(), "hover" | "click") {
+            return fail("展开方式不对");
         }
         if !matches!(self.calendar.day_mode.as_str(), "all" | "workday" | "restday" | "custom") {
             return fail("显示日筛选的方式不对");

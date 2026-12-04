@@ -294,6 +294,8 @@ export interface Settings {
   navHidden: string[]
   /** 便签库页签是否已隐藏（本次更新）：右键便签库隐藏，其他页签的右键菜单恢复 */
   libraryHidden: boolean
+  /** 收起后的展开方式（本次更新）：hover 鼠标移入展开（默认）/ click 点击页签展开 */
+  expandMode: 'hover' | 'click'
   /** 一周开始日（R-05） */
   weekStart: 'mon' | 'sun'
   /** 已完成的子任务排到同级末尾 */

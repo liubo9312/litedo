@@ -14,6 +14,7 @@ import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 import { useTodos } from '../stores/todos'
 import Icon from './Icon.vue'
+import NoteCreateDialog from './NoteCreateDialog.vue'
 
 const props = withDefaults(defineProps<{ side?: 'left' | 'right' | 'top'; floating?: boolean }>(), { side: 'left', floating: false })
 
@@ -402,10 +403,16 @@ const noteTabs = computed(() => notes.notes.filter((n) => n.showSide && !n.archi
 // 分组页签（本次更新）：便签库里“生成到侧边”的分组整块出现，点击直接看组内便签
 const groupTabs = computed(() => notes.groups.filter((g) => g.pinned))
 
-async function createNote() {
-  const created = await notes.create('doc', '无标题便签')
-  if (created) ui.noteId = created.id
-  void notes.load()
+// 新增便签弹窗（本次更新）：和便签库的新增便签同一个弹窗，可填名称/类型/分组
+const createOpen = ref(false)
+
+async function onCreated(noteId: string) {
+  createOpen.value = false
+  await notes.load()
+  void notes.loadGroups()
+  ui.library = false
+  ui.groupId = null
+  ui.noteId = noteId
 }
 
 /** 回到待办列表：把便签/库/分组三个视图都退出 */
@@ -501,11 +508,12 @@ onUnmounted(() => notes.stop())
     </button>
     <div v-if="showManager" class="manager">
       <button v-if="!settings.current?.libraryHidden" class="tab action library" title="便签库（列出全部便签）" @click.stop="openLibrary" @contextmenu.stop.prevent="openTabMenu($event, 'library')">便签库</button>
-      <button class="tab action add" title="新建便签" @click.stop="createNote"><Icon name="plus" :size="14" :stroke="1.6" /></button>
+      <button class="tab action add" title="新建便签" @click.stop="createOpen = true"><Icon name="plus" :size="14" :stroke="1.6" /></button>
     </div>
     <div v-if="widthMenu" class="rail-menu" :style="{ left: `${widthMenu.x}px`, top: `${widthMenu.y}px` }">
       <button class="rail-menu-item" @click="resetWidth">恢复默认宽度</button>
     </div>
+    <NoteCreateDialog v-if="createOpen" @close="createOpen = false" @created="onCreated" />
     <div v-if="tabMenu" class="rail-menu" :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }">
       <button v-if="tabMenu.kind === 'library'" class="rail-menu-item" @click="hideLibrary">隐藏便签库</button>
       <button v-if="tabMenu.kind === 'group'" class="rail-menu-item" @click="unpinGroup">从侧边收起</button>

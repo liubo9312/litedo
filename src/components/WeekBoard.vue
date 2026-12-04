@@ -101,7 +101,8 @@ function dragOver(event: DragEvent, day: string, todo: Todo) {
   if (!self) dropId.value = todo.id
 }
 
-async function drop(day: string, todo: Todo) {
+async function drop(day: string, todo: Todo, event: DragEvent) {
+  event.preventDefault()
   const id = dragId.value
   const fromDay = dragDay.value
   dragId.value = null
@@ -125,6 +126,29 @@ async function drop(day: string, todo: Todo) {
     })
     ui.notify(`已改期到 ${Number(day.slice(5, 7))}月${Number(day.slice(8, 10))}日`)
   }
+}
+
+/** 段内空白处也可落下（本次更新）：拖动经过行间空隙不再显示禁用图标 */
+function dayDragOver(event: DragEvent, day: string) {
+  if (!dragId.value) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+}
+
+/** 落在同一天段的空白处：同天 = 保持原位，跨天 = 改期到那天 */
+async function dayDrop(event: DragEvent, day: string) {
+  if (event.defaultPrevented || !dragId.value) return
+  const id = dragId.value
+  const fromDay = dragDay.value
+  dragId.value = null
+  dropId.value = null
+  dragDay.value = null
+  if (fromDay === day) return
+  await ui.perform(async () => {
+    await api.todos.update(id, { dueDate: day })
+    await load()
+  })
+  ui.notify(`已改期到 ${Number(day.slice(5, 7))}月${Number(day.slice(8, 10))}日`)
 }
 
 function shift(weeks: number) {
@@ -193,7 +217,7 @@ onUnmounted(() => {
         <input v-model="newText" class="day-input" :placeholder="`添加${Number(day.slice(5, 7))}月${Number(day.slice(8, 10))}日待办`" maxlength="200" />
         <button class="day-send" type="submit" :disabled="!newText.trim()"><Icon name="send" :size="14" /></button>
       </form>
-      <div v-if="byDay(day).length" class="day-todos">
+      <div v-if="byDay(day).length" class="day-todos" @dragover="dayDragOver($event, day)" @drop="dayDrop($event, day)">
         <TodoRow
           v-for="(t, index) in byDay(day)"
           :key="t.id"
@@ -203,7 +227,7 @@ onUnmounted(() => {
           :dragging="dragId === t.id"
           @dragstart="dragStart(day, t, $event)"
           @dragover="dragOver($event, day, t)"
-          @drop="drop(day, t)"
+          @drop="drop(day, t, $event)"
           @dragend="dragId = null; dropId = null; dragDay = null"
         />
       </div>

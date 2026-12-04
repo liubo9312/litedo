@@ -68,6 +68,7 @@ function dragOver(event: DragEvent, todo: Todo) {
 }
 
 async function drop(event: DragEvent, target: Todo) {
+  event.preventDefault()
   const id = dragId.value
   const drag = id ? byId.value.get(id) : null
   dragId.value = null
@@ -99,6 +100,27 @@ async function drop(event: DragEvent, target: Todo) {
   await ui.perform(() => todos.reorder(ids))
 }
 
+/** 未完成区的空白处也可落下（本次更新）：拖到未完成区末尾 */
+function pendingDragOver(event: DragEvent) {
+  if (!dragId.value) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+}
+
+async function pendingDrop() {
+  const id = dragId.value
+  if (!id) return
+  const drag = byId.value.get(id)
+  if (!drag || drag.done) return
+  dragId.value = null
+  dropId.value = null
+  const ids = todos.pending.filter((t) => !t.done).map((t) => t.id)
+  if (!ids.includes(id)) return
+  ids.splice(ids.indexOf(id), 1)
+  ids.push(id)
+  await ui.perform(() => todos.reorder(ids))
+}
+
 /** 清除已完成（F-13）：把已完成的待办移到回收站，确认后执行，可从回收站恢复 */
 async function clearDone() {
   const done = todos.done
@@ -120,7 +142,7 @@ async function clearDone() {
 <template>
   <main class="list">
     <template v-if="!empty">
-      <section>
+      <section @dragover="pendingDragOver" @drop="pendingDrop">
         <header class="section">
           <button class="fold" :title="pendingOpen ? '收起未完成' : '展开未完成'" @click="pendingOpen = !pendingOpen">
             <Icon :name="pendingOpen ? 'chevron-down' : 'chevron-right'" :size="12" />
