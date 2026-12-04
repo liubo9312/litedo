@@ -1150,11 +1150,14 @@ const DND_TIMES = Array.from({ length: 24 * 4 }, (_, i) => {
 .settings {
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  /* 边框（本次更新）：无边框窗口的贴边背景与面板同色时分不清边界 */
+  height: calc(100vh - 16px);
+  margin: 8px;
+  /* 圆角 + 边框（本次更新）：窗口透明，面板画成圆角卡片 */
   border: 1px solid var(--panel-border, var(--line));
+  border-radius: calc(12px * var(--scale));
   background: var(--surface-panel);
   color: var(--text-1);
+  overflow: hidden;
 }
 
 .bar {

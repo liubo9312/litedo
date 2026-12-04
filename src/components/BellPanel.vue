@@ -254,12 +254,13 @@ const heading = computed(() => `${items.value.length} 条提醒`)
 .snooze-item {
   flex: 1 1 calc(50% - 4px);
   min-height: calc(26px * var(--scale));
-  padding: 0 calc(8px * var(--scale));
+  padding: 0 calc(6px * var(--scale));
   border: 1px solid var(--line);
   border-radius: calc(6px * var(--scale));
   color: var(--text-1);
   font-size: calc(11px * var(--scale));
-  text-align: left;
+  white-space: nowrap;
+  text-align: center;
 }
 
 .snooze-item:hover {
