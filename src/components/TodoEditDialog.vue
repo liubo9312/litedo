@@ -51,6 +51,24 @@ const dueDate = computed({
 const remindDate = ref(todo.value.remindAt?.slice(0, 10) ?? '')
 const remindClearConfirm = ref(false)
 const remindTime = ref(todo.value.remindAt?.slice(11, 16) ?? '')
+// 时间选择器（本次更新）：时/分下拉，替代手填
+const remindHour = computed({
+  get: () => (remindTime.value.slice(0, 2) || '09'),
+  set: (v: string) => {
+    remindTime.value = v + ':' + (remindTime.value.slice(3, 5) || '00')
+  },
+})
+const remindMinute = computed({
+  get: () => (remindTime.value.slice(3, 5) || '00'),
+  set: (v: string) => {
+    remindTime.value = (remindTime.value.slice(0, 2) || '09') + ':' + v
+  },
+})
+watch(remindWithTime, (v) => {
+  if (v && !remindTime.value) remindTime.value = '09:00'
+})
+const HOUR_OPTIONS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'))
+const MINUTE_OPTIONS = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'))
 const remindWithTime = ref(!!todo.value.remindAt?.slice(11, 16))
 
 const repeatRule = ref(todo.value.repeatRule ?? '')
@@ -575,7 +593,15 @@ function confirmCustom() {
               </div>
               <div class="remind-row">
                 <label class="remind-check"><input v-model="remindWithTime" type="checkbox" />选择时分</label>
-                <input v-if="remindWithTime" v-model="remindTime" type="time" class="time-input" />
+                <div v-if="remindWithTime" class="time-pick">
+                  <select v-model="remindHour" class="time-select" aria-label="时">
+                    <option v-for="h in HOUR_OPTIONS" :key="h" :value="h">{{ h }}</option>
+                  </select>
+                  <span class="time-colon">:</span>
+                  <select v-model="remindMinute" class="time-select" aria-label="分">
+                    <option v-for="m in MINUTE_OPTIONS" :key="m" :value="m">{{ m }}</option>
+                  </select>
+                </div>
               </div>
               <button class="big-btn" @click="applyRemind">设置提醒</button>
             </div>
@@ -1261,6 +1287,31 @@ function confirmCustom() {
   gap: calc(4px * var(--scale));
   color: var(--text-2);
   font-size: calc(10.5px * var(--scale));
+}
+
+.time-pick {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.time-select {
+  height: calc(26px * var(--scale));
+  padding: 0 4px;
+  border: 1px solid var(--input-border);
+  border-radius: calc(6px * var(--scale));
+  background: var(--surface-input);
+  color: var(--text-1);
+  font-size: calc(11.5px * var(--scale));
+}
+
+.time-select:focus {
+  outline: 0;
+  border-color: var(--accent);
+}
+
+.time-colon {
+  color: var(--text-3);
 }
 
 .time-input {
