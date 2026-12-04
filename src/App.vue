@@ -62,7 +62,7 @@ const unlisteners: UnlistenFn[] = []
 
 /** 没有正在处理的输入或弹窗，才可以自动收起 */
 function idle(): boolean {
-  if (document.querySelector('.popover, .menu, .dialog, .list-dialog')) return false
+  if (document.querySelector('.popover, .menu, .dialog, .list-dialog, .rd-scrim')) return false
   const active = document.activeElement
   if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
     return active.value.trim() === ''
@@ -254,6 +254,11 @@ async function reminderTick() {
       const first = [...due].sort((a, b) => a.remindAt.localeCompare(b.remindAt))[0]
       const key = first.todoId + '|' + (first.stepId ?? '') + '|' + first.remindAt
       if (!reminderTodo.value && Date.now() - (reminderAckAt.get(key) ?? 0) > 30 * 60_000) {
+        // 收起状态先展开面板再弹（本次更新）：弹窗挤在页签条里会显示异常
+        if (dock.collapsed) {
+          await dock.expand()
+          await new Promise((r) => setTimeout(r, 150))
+        }
         reminderTodo.value = first
         void playRemindSound(settings.current?.remindSound || 'ring-default')
       }
