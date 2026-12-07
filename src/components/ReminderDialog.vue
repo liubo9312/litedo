@@ -39,22 +39,25 @@ function ack() {
 </script>
 
 <template>
-  <div class="rd-scrim" @click.self="ack">
-    <div class="rd-card">
-      <p class="rd-title"><span class="rd-ic">❕</span>待办提醒</p>
-      <p class="rd-body" :title="titleToPlain(item.title)">{{ titleToPlain(item.title) }}</p>
-      <div class="rd-foot">
-        <button class="rd-btn" @click="more">更多</button>
-        <button class="rd-btn" @click="snooze10">稍后10分钟</button>
-        <button class="rd-btn primary" @click="ack">知道了</button>
+  <!-- 挂进面板：弹窗只在面板范围内显示，不压到页签栏（见 App.vue 的 #litedo-panel） -->
+  <Teleport to="#litedo-panel">
+    <div class="rd-scrim" @click.self="ack">
+      <div class="rd-card">
+        <p class="rd-title"><span class="rd-ic">❕</span>待办提醒</p>
+        <p class="rd-body" :title="titleToPlain(item.title)">{{ titleToPlain(item.title) }}</p>
+        <div class="rd-foot">
+          <button class="rd-btn" @click="more">更多</button>
+          <button class="rd-btn" @click="snooze10">稍后10分钟</button>
+          <button class="rd-btn primary" @click="ack">知道了</button>
+        </div>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .rd-scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 96;
   display: flex;
@@ -65,7 +68,7 @@ function ack() {
 }
 
 .rd-card {
-  width: min(480px, calc(100vw - 32px));
+  width: min(480px, calc(100% - 32px));
   padding: 12px 16px;
   border: 1px solid var(--line);
   border-radius: calc(12px * var(--scale));

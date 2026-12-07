@@ -7,25 +7,28 @@ const ui = useUi()
 </script>
 
 <template>
-  <div v-if="ui.confirm" class="dialog">
-    <p class="dialog-title">{{ ui.confirm.title }}</p>
-    <p class="dialog-text">{{ ui.confirm.text }}</p>
-    <div class="dialog-actions">
-      <button class="dialog-btn" @click="ui.answerConfirm(false)">{{ ui.confirm.cancelLabel ?? '取消' }}</button>
-      <button class="dialog-btn" :class="{ danger: ui.confirm.danger }" @click="ui.answerConfirm(true)">
-        {{ ui.confirm.confirmLabel ?? '确定' }}
-      </button>
+  <!-- 挂进面板：确认框只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
+  <Teleport to="#litedo-panel">
+    <div v-if="ui.confirm" class="dialog">
+      <p class="dialog-title">{{ ui.confirm.title }}</p>
+      <p class="dialog-text">{{ ui.confirm.text }}</p>
+      <div class="dialog-actions">
+        <button class="dialog-btn" @click="ui.answerConfirm(false)">{{ ui.confirm.cancelLabel ?? '取消' }}</button>
+        <button class="dialog-btn" :class="{ danger: ui.confirm.danger }" @click="ui.answerConfirm(true)">
+          {{ ui.confirm.confirmLabel ?? '确定' }}
+        </button>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .dialog {
-  position: fixed;
+  position: absolute;
   left: 50%;
   top: 40%;
   z-index: 72;
-  width: min(calc(340px * var(--scale)), calc(100vw - 32px));
+  width: min(calc(340px * var(--scale)), calc(100% - 32px));
   padding: calc(14px * var(--scale)) calc(18px * var(--scale)) calc(12px * var(--scale));
   border: 1px solid var(--line);
   border-radius: calc(11px * var(--scale));

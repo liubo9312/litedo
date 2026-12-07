@@ -60,7 +60,10 @@ async function place() {
   await nextTick()
   const node = menuEl.value
   if (!node) return
-  left.value = Math.max(4, Math.min(anchor.x, window.innerWidth - node.offsetWidth - 4))
+  // 左边界以面板为准：菜单是面板内容的右键菜单，不压到页签栏上
+  const panel = document.querySelector('.panel')
+  const minX = panel ? panel.getBoundingClientRect().left + 4 : 4
+  left.value = Math.max(minX, Math.min(anchor.x, window.innerWidth - node.offsetWidth - 4))
   top.value = Math.max(4, Math.min(anchor.y, window.innerHeight - node.offsetHeight - 4))
 }
 

@@ -75,39 +75,42 @@ async function copy(text: string, what: 'day' | 'week') {
 </script>
 
 <template>
-  <div class="scrim" @mousedown.self="emit('close')">
-    <div class="panel">
-      <header class="head">
-        <b>本周待办归纳</b>
-        <button class="close" title="关闭周报" @click="emit('close')"><Icon name="close" :size="14" /></button>
-      </header>
-      <div class="grid">
-        <template v-if="!loading">
-          <div v-for="bucket in days" :key="bucket.date" class="day">
-            <p class="day-label">{{ bucket.label }}</p>
-            <p v-if="!bucket.undone.length && !bucket.done.length" class="none">当天暂无待办。</p>
-            <template v-else>
-              <p v-if="bucket.undone.length" class="group undone">未完成</p>
-              <p v-for="title in bucket.undone" :key="'u' + title" class="item undone">{{ title }}</p>
-              <p v-if="bucket.done.length" class="group done">已完成</p>
-              <p v-for="title in bucket.done" :key="'d' + title" class="item done">{{ title }}</p>
-            </template>
-          </div>
-        </template>
-        <p v-else class="none">正在读取…</p>
+  <!-- 挂进面板：不压页签栏，见 NoteCreateDialog -->
+  <Teleport to="#litedo-panel">
+    <div class="scrim" @mousedown.self="emit('close')">
+      <div class="panel">
+        <header class="head">
+          <b>本周待办归纳</b>
+          <button class="close" title="关闭周报" @click="emit('close')"><Icon name="close" :size="14" /></button>
+        </header>
+        <div class="grid">
+          <template v-if="!loading">
+            <div v-for="bucket in days" :key="bucket.date" class="day">
+              <p class="day-label">{{ bucket.label }}</p>
+              <p v-if="!bucket.undone.length && !bucket.done.length" class="none">当天暂无待办。</p>
+              <template v-else>
+                <p v-if="bucket.undone.length" class="group undone">未完成</p>
+                <p v-for="title in bucket.undone" :key="'u' + title" class="item undone">{{ title }}</p>
+                <p v-if="bucket.done.length" class="group done">已完成</p>
+                <p v-for="title in bucket.done" :key="'d' + title" class="item done">{{ title }}</p>
+              </template>
+            </div>
+          </template>
+          <p v-else class="none">正在读取…</p>
+        </div>
+        <p class="note">复制后可粘贴到文档或聊天中继续整理</p>
+        <footer class="foot">
+          <button class="btn" @click="copy(dayText(days[4] ?? { label: '周五', date: '', undone: [], done: [] } as DayBucket), 'day')">复制当天</button>
+          <button class="btn primary" @click="copy(weekText(), 'week')">复制内容</button>
+        </footer>
       </div>
-      <p class="note">复制后可粘贴到文档或聊天中继续整理</p>
-      <footer class="foot">
-        <button class="btn" @click="copy(dayText(days[4] ?? { label: '周五', date: '', undone: [], done: [] } as DayBucket), 'day')">复制当天</button>
-        <button class="btn primary" @click="copy(weekText(), 'week')">复制内容</button>
-      </footer>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 64;
   display: flex;
@@ -119,7 +122,7 @@ async function copy(text: string, what: 'day' | 'week') {
 .panel {
   display: flex;
   flex-direction: column;
-  width: min(720px, calc(100vw - 48px));
+  width: min(720px, calc(100% - 48px));
   max-height: calc(100vh - 60px);
   padding: 14px 16px;
   border: 1px solid var(--line);

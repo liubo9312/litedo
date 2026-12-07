@@ -454,18 +454,20 @@ async function sideAll(show: boolean) {
     <!-- 新建便签（共享弹窗） -->
     <NoteCreateDialog v-if="createOpen" @close="createOpen = false" @created="onCreated" />
 
-    <!-- 新建分组 -->
-    <div v-if="groupOpen" class="scrim" @click.self="groupOpen = false">
-      <div class="dialog small">
-        <div class="d-head"><b>新建分组</b><button class="d-x" @click="groupOpen = false">×</button></div>
-        <label class="d-label">分组名称</label>
-        <input v-model="groupName" class="d-input" placeholder="如：工作便签" @keydown.enter="createGroup" />
-        <div class="d-foot">
-          <button class="d-btn" @click="groupOpen = false">取消</button>
-          <button class="d-btn primary" :disabled="!groupName.trim()" @click="createGroup">确认添加</button>
+    <!-- 新建分组（挂进面板：不压页签栏，见 NoteCreateDialog） -->
+    <Teleport to="#litedo-panel">
+      <div v-if="groupOpen" class="scrim" @click.self="groupOpen = false">
+        <div class="dialog small">
+          <div class="d-head"><b>新建分组</b><button class="d-x" @click="groupOpen = false">×</button></div>
+          <label class="d-label">分组名称</label>
+          <input v-model="groupName" class="d-input" placeholder="如：工作便签" @keydown.enter="createGroup" />
+          <div class="d-foot">
+            <button class="d-btn" @click="groupOpen = false">取消</button>
+            <button class="d-btn primary" :disabled="!groupName.trim()" @click="createGroup">确认添加</button>
+          </div>
         </div>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 
@@ -1021,7 +1023,7 @@ async function sideAll(show: boolean) {
 
 /* 弹窗（flex 居中，不用 transform） */
 .scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 60;
   display: flex;
@@ -1033,7 +1035,7 @@ async function sideAll(show: boolean) {
 
 .dialog {
   /* 自适应（本次更新）：窗口宽度不够时收窄，不再溢出 */
-  width: min(400px, calc(100vw - 32px));
+  width: min(400px, calc(100% - 32px));
   padding: 14px 16px;
   border-radius: calc(12px * var(--scale));
   background: var(--surface-panel);
@@ -1041,7 +1043,7 @@ async function sideAll(show: boolean) {
 }
 
 .dialog.small {
-  width: min(340px, calc(100vw - 32px));
+  width: min(340px, calc(100% - 32px));
 }
 
 .d-head {

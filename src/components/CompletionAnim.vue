@@ -33,6 +33,8 @@ const isCat = computed(() => (props.anim || 'cat') !== 'check')
 </script>
 
 <template>
+  <!-- 挂进面板：完成动画只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
+  <Teleport to="#litedo-panel">
   <div class="anim-scrim" :class="{ leaving }" @click="close">
     <div class="anim-card" @click.stop>
       <CatFace v-if="isCat" expr="happy" :size="88" class="anim-cat" />
@@ -44,11 +46,12 @@ const isCat = computed(() => (props.anim || 'cat') !== 'check')
       </div>
     </div>
   </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .anim-scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 90;
   display: flex;

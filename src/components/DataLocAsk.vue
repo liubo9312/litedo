@@ -43,6 +43,8 @@ async function chooseCustom() {
 </script>
 
 <template>
+  <!-- 挂进面板：只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
+  <Teleport to="#litedo-panel">
   <div class="dl-scrim">
     <div class="dl-card">
       <h3 class="dl-title">数据保存在哪里？</h3>
@@ -54,11 +56,12 @@ async function chooseCustom() {
       </div>
     </div>
   </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .dl-scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 92;
   display: flex;
@@ -68,7 +71,7 @@ async function chooseCustom() {
 }
 
 .dl-card {
-  width: min(400px, calc(100vw - 32px));
+  width: min(400px, calc(100% - 32px));
   padding: 18px 20px;
   border-radius: calc(12px * var(--scale));
   background: var(--surface-panel);

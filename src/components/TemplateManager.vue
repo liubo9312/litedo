@@ -141,74 +141,77 @@ async function useTemplate(t: TodoTemplate) {
 </script>
 
 <template>
-  <div class="scrim" @click.self="emit('close')">
-    <div class="tm-card">
-      <div class="tm-head">
-        <b>待办模板</b>
-        <span class="tm-count">{{ list.length }}/50</span>
-        <button class="tm-x" title="关闭" @click="emit('close')">×</button>
-      </div>
+  <!-- 挂进面板：不压页签栏，见 NoteCreateDialog -->
+  <Teleport to="#litedo-panel">
+    <div class="scrim" @click.self="emit('close')">
+      <div class="tm-card">
+        <div class="tm-head">
+          <b>待办模板</b>
+          <span class="tm-count">{{ list.length }}/50</span>
+          <button class="tm-x" title="关闭" @click="emit('close')">×</button>
+        </div>
 
-      <template v-if="!editing">
-        <button class="tm-new" :disabled="list.length >= 50" @click="openCreate">＋ 新建模板</button>
-        <div class="tm-list">
-          <div v-for="t in list" :key="t.id" class="tm-row">
-            <div class="tm-info">
-              <b>{{ t.name }}</b>
-              <span class="tm-sub">{{ t.payload.title }} · {{ dueText(t) }} · 优先级{{ PRI_LABEL[t.payload.priority ?? 0] }}<template v-if="t.payload.steps?.length"> · {{ t.payload.steps.length }} 个子任务</template></span>
+        <template v-if="!editing">
+          <button class="tm-new" :disabled="list.length >= 50" @click="openCreate">＋ 新建模板</button>
+          <div class="tm-list">
+            <div v-for="t in list" :key="t.id" class="tm-row">
+              <div class="tm-info">
+                <b>{{ t.name }}</b>
+                <span class="tm-sub">{{ t.payload.title }} · {{ dueText(t) }} · 优先级{{ PRI_LABEL[t.payload.priority ?? 0] }}<template v-if="t.payload.steps?.length"> · {{ t.payload.steps.length }} 个子任务</template></span>
+              </div>
+              <div class="tm-ops">
+                <button class="use" @click="useTemplate(t)">使用</button>
+                <button @click="openEdit(t)">编辑</button>
+                <button class="del" @click="remove(t)">删</button>
+              </div>
             </div>
-            <div class="tm-ops">
-              <button class="use" @click="useTemplate(t)">使用</button>
-              <button @click="openEdit(t)">编辑</button>
-              <button class="del" @click="remove(t)">删</button>
-            </div>
+            <p v-if="!list.length" class="none">还没有模板，点「新建模板」做一个</p>
           </div>
-          <p v-if="!list.length" class="none">还没有模板，点「新建模板」做一个</p>
-        </div>
-      </template>
+        </template>
 
-      <template v-else>
-        <label class="f-label">模板名称</label>
-        <input v-model="name" class="f-input" placeholder="如：每周复盘" maxlength="20" />
-        <label class="f-label">待办标题</label>
-        <input v-model="title" class="f-input" placeholder="待办标题" maxlength="60" />
-        <label class="f-label">安排日期</label>
-        <div class="f-row">
-          <select v-model="dueRule" class="f-select">
-            <option value="none">不设置</option>
-            <option value="today">创建当天</option>
-            <option value="next">次日</option>
-            <option value="ndays">N 天后</option>
-          </select>
-          <input v-if="dueRule === 'ndays'" v-model.number="dueDays" type="number" min="1" max="365" class="f-num" />
-        </div>
-        <label class="f-label">优先级</label>
-        <div class="f-row">
-          <select v-model.number="priority" class="f-select">
-            <option :value="0">无</option>
-            <option :value="1">高</option>
-            <option :value="2">中</option>
-            <option :value="3">低</option>
-          </select>
-        </div>
-        <label class="f-label">子任务（每行一个，最多 12 个）</label>
-        <textarea v-model="stepsText" class="f-area" rows="3" placeholder="第一行&#10;第二行" />
-        <label class="f-label">备注</label>
-        <textarea v-model="notes" class="f-area" rows="2" placeholder="备注内容" />
-        <label class="f-label">标签（用、或,分开）</label>
-        <input v-model="tagNames" class="f-input" placeholder="工作、重要" />
-        <div class="f-foot">
-          <button class="f-btn" @click="editing = false">取消</button>
-          <button class="f-btn primary" @click="save">保存</button>
-        </div>
-      </template>
+        <template v-else>
+          <label class="f-label">模板名称</label>
+          <input v-model="name" class="f-input" placeholder="如：每周复盘" maxlength="20" />
+          <label class="f-label">待办标题</label>
+          <input v-model="title" class="f-input" placeholder="待办标题" maxlength="60" />
+          <label class="f-label">安排日期</label>
+          <div class="f-row">
+            <select v-model="dueRule" class="f-select">
+              <option value="none">不设置</option>
+              <option value="today">创建当天</option>
+              <option value="next">次日</option>
+              <option value="ndays">N 天后</option>
+            </select>
+            <input v-if="dueRule === 'ndays'" v-model.number="dueDays" type="number" min="1" max="365" class="f-num" />
+          </div>
+          <label class="f-label">优先级</label>
+          <div class="f-row">
+            <select v-model.number="priority" class="f-select">
+              <option :value="0">无</option>
+              <option :value="1">高</option>
+              <option :value="2">中</option>
+              <option :value="3">低</option>
+            </select>
+          </div>
+          <label class="f-label">子任务（每行一个，最多 12 个）</label>
+          <textarea v-model="stepsText" class="f-area" rows="3" placeholder="第一行&#10;第二行" />
+          <label class="f-label">备注</label>
+          <textarea v-model="notes" class="f-area" rows="2" placeholder="备注内容" />
+          <label class="f-label">标签（用、或,分开）</label>
+          <input v-model="tagNames" class="f-input" placeholder="工作、重要" />
+          <div class="f-foot">
+            <button class="f-btn" @click="editing = false">取消</button>
+            <button class="f-btn primary" @click="save">保存</button>
+          </div>
+        </template>
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 70;
   display: flex;
@@ -218,7 +221,7 @@ async function useTemplate(t: TodoTemplate) {
 }
 
 .tm-card {
-  width: min(460px, calc(100vw - 32px));
+  width: min(460px, calc(100% - 32px));
   max-height: 82vh;
   overflow-y: auto;
   padding: 14px 16px;

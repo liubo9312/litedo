@@ -709,8 +709,9 @@ pub fn window_collapse(app: AppHandle, strip_width: Option<f64>) -> AppResult<wi
     window::collapse(&app, strip_width)
 }
 
-/// 展开。贴边后鼠标移进来就会走到这里。
-#[tauri::command]
+/// 展开。贴边后鼠标移进来就会走到这里。标成 async：同步命令在主线程上跑，
+/// 撞上窗口拖动循环（按下页签拖动的那种）时只能一直排队，前端的展开请求会吊住。
+#[tauri::command(async)]
 pub fn window_expand(app: AppHandle) -> AppResult<window::DockState> {
     window::expand(&app)
 }

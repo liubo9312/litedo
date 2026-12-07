@@ -394,8 +394,11 @@ onUnmounted(() => document.removeEventListener('mousedown', onDocMousedown))
 const limit = computed(() => settings.current?.tabCount ?? 10)
 const lists = computed(() => pinnedLists.value.slice(0, Math.max(0, limit.value - 3)))
 const showManager = computed(() => limit.value >= 3)
-// 收起时长按页签可以拖着整条沿屏幕边缘挪（C-08）：整条都做成拖动区，点一下仍然是展开
-const draggable = computed(() => dock.collapsed || undefined)
+// 收起时长按页签可以拖着整条沿屏幕边缘挪（C-08）：整条都做成拖动区，点一下仍然是展开。
+// 「点击便签展开」模式下不设拖动区：mousedown 会先进 Windows 的窗口拖动循环，
+// 和 pointerup 里的展开抢窗口——窗口跟着鼠标跑、或停在半路被 settle 当成推到了别的边，面板就乱跳。
+// 这个模式下整条收起页签不再可拖（换边可以把展开的面板拖到目标屏幕边缘）。
+const draggable = computed(() => (dock.collapsed && settings.current?.expandMode !== 'click' ? true : undefined))
 
 // 便签页签（L-01/L-02）：侧边栏列出全部未删除便签；＋ 新建普通便签并打开
 const noteTabs = computed(() => notes.notes.filter((n) => n.showSide && !n.archived).slice(0, Math.max(0, limit.value - 3)))
@@ -406,9 +409,9 @@ const groupTabs = computed(() => notes.groups.filter((g) => g.pinned))
 // 新增便签弹窗（本次更新）：和便签库的新增便签同一个弹窗，可填名称/类型/分组
 const createOpen = ref(false)
 
-// 点击展开（本次更新）：「点击便签展开」模式下，收起状态快速点按页签 = 展开。
-// 收起时页签带 data-tauri-drag-region，按下会进入窗口拖动，click 事件可能被吞，
-// 所以用 pointerdown/up 判定：400ms 内、位移小于 8px 的按放视为一次点击。
+// 点击展开（本次更新）：「点击便签展开」模式下，收起状态点按页签 = 展开。
+// 拖动区已经关掉（见上面的 draggable），click 本可以正常到达；这里仍用 pointerdown/up 判定
+// （400ms 内、位移小于 8px 视为一次点击），长按拖页签排序时不会误展开。
 let railDownAt = 0
 let railDownX = 0
 let railDownY = 0
@@ -657,22 +660,25 @@ onUnmounted(() => notes.stop())
   text-overflow: ellipsis;
 }
 
-/* 宽度拖动手柄：贴在页签栏背向屏幕边缘的那一侧，6 像素宽的隐形条 */
+/* 宽度拖动手柄：贴在页签栏背向屏幕边缘的那一侧，8 像素宽的隐形条。
+   往里挪 4 像素：窗口最外圈约 4 像素是系统原生的缩放边框（tao 对无边框可缩放窗口的
+   WM_NCHITTEST 命中带），把手压在上面会两边一起拖——原生循环还会吞掉 pointerup，
+   宽度存不下来，窗口也会跟着乱。 */
 .resize-handle {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 6px;
+  width: 8px;
   cursor: col-resize;
   z-index: 30;
 }
 
 .resize-handle.left {
-  left: -2px;
+  left: 4px;
 }
 
 .resize-handle.right {
-  right: -2px;
+  right: 4px;
 }
 
 .rail-menu {

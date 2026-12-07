@@ -392,15 +392,20 @@ pub fn settle(handle: &AppHandle) -> AppResult<()> {
     }
     let saved = settings::WindowState { x: position.x, y: position.y, width, height, placed: true, collapsed: false };
     handle.state::<Db>().write(|conn| settings::save_window(conn, saved))?;
+    // 最小化时 Windows 会把窗口挪到屏幕外 (-32000)，量的位置和大小都是假的；直接不管，
+    // 否则还会把最小化的窗口当成推到了边上，贴的边跟着改掉。
+    if window.is_minimized().unwrap_or(false) {
+        return Ok(());
+    }
     // 推到哪条屏幕边缘上，就贴哪条边（用户的用法；原版要先在设置里选边）。
     // 三条边都碰到时，现在设置的边优先，其次取推得最狠的那条。
     let mut target: Option<(DockSide, i32)> = None;
     for side in [DockSide::Left, DockSide::Right, DockSide::Top] {
         let Some(gap) = edge_gap(&window, side)? else { continue };
-        let pushed_to_edge = match side {
-            DockSide::Right => gap >= -SNAP_DISTANCE,
-            DockSide::Left | DockSide::Top => gap <= SNAP_DISTANCE,
-        };
+        // 离边不超过吸附距离才算推到了边上（往回拉开要超过这个距离才不算贴住）。
+        // 原来的判断只挡一个方向（右边 gap >= -24、左/顶 gap <= 24），窗口悬出屏幕很远
+        // （展开改尺寸的瞬间、最大化的 8 像素边框）也会被当成贴边，贴的边就跟着乱换。
+        let pushed_to_edge = gap.abs() <= SNAP_DISTANCE;
         if !pushed_to_edge {
             continue;
         }

@@ -10,7 +10,7 @@
 
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { cursorPosition, getCurrentWindow } from '@tauri-apps/api/window'
+import { currentMonitor, cursorPosition, getCurrentWindow, LogicalSize, PhysicalPosition } from '@tauri-apps/api/window'
 import { api, messageOf } from './lib/api'
 import CompletionAnim from './components/CompletionAnim.vue'
 import Onboarding from './components/Onboarding.vue'
@@ -92,6 +92,23 @@ async function cursorHuggingBorder(): Promise<boolean> {
   }
 }
 
+/** 光标是否还在窗口里面。点按让鼠标下面的元素被替换掉时，页面会补一个 relatedTarget
+ *  为空的 mouseout，看着像离开了窗口，其实光标没动——收起前先核实位置。 */
+async function cursorInsideWindow(): Promise<boolean> {
+  try {
+    const cur = await cursorPosition()
+    const win = getCurrentWindow()
+    const pos = await win.outerPosition()
+    const size = await win.outerSize()
+    return (
+      cur.x >= pos.x && cur.x <= pos.x + size.width &&
+      cur.y >= pos.y && cur.y <= pos.y + size.height
+    )
+  } catch {
+    return false
+  }
+}
+
 function onMouseOut(event: MouseEvent) {
   if (event.relatedTarget || collapseTimer) return
   if (!settings.current?.autoCollapse || !dock.docked || dock.collapsed) return
@@ -99,6 +116,7 @@ function onMouseOut(event: MouseEvent) {
   collapseTimer = window.setTimeout(async () => {
     collapseTimer = undefined
     if (Date.now() - lastResizeAt < 1200) return
+    if (await cursorInsideWindow()) return
     if (await cursorHuggingBorder()) return
     if (idle()) dock.collapse()
   }, 260)
@@ -112,6 +130,76 @@ function onPointerMove() {
   // 展开方式（本次更新）：click 模式不响应移入，靠点击页签展开
   if (settings.current?.expandMode === 'click') return
   dock.expandOnHover()
+}
+
+// ---- 窗口宽度拖拽把手（本次更新）：贴在页签栏和面板的分界线上，拖动改整扇窗口的宽度 ----
+// 页签栏宽度有自己的把手（SideRail 的 resize-handle），两边分开：
+// 这个把手只动窗口宽度，页签栏宽度保持不变。
+const MIN_WIN_WIDTH = 360
+
+async function startWinResize(event: PointerEvent) {
+  if (dock.collapsed || dock.railPosition === 'top') return
+  const win = getCurrentWindow()
+  let scale = 1
+  let startWidth = 0
+  let heightLogical = 680
+  let startOuterX = 0
+  let startOuterY = 0
+  let monitorWidth = 0
+  try {
+    scale = await win.scaleFactor()
+    const size = await win.innerSize()
+    const outer = await win.outerPosition()
+    const monitor = await currentMonitor()
+    startWidth = size.width / scale
+    heightLogical = Math.round(size.height / scale)
+    startOuterX = outer.x
+    startOuterY = outer.y
+    monitorWidth = monitor ? monitor.size.width / scale : startWidth + 800
+  } catch {
+    return
+  }
+  const railLeft = dock.railPosition === 'left' // 页签栏在面板左边（贴右边缘）：分界线在窗口左侧
+  const railW = settings.current?.railWidth ?? 56
+  // 用屏幕坐标量位移：拖动时窗口自己也在跟着动，clientX 会跟着窗口漂移，量出来的位移就不准了
+  const startX = event.screenX
+  const el = event.currentTarget as HTMLElement
+  try {
+    el.setPointerCapture(event.pointerId)
+  } catch {
+    /* 指针失效就不管 */
+  }
+  let lastSent = 0
+  let lastWidth = 0
+  let lastDx = 0
+  const move = (e: PointerEvent) => {
+    if (!e.buttons) {
+      up()
+      return
+    }
+    const dx = e.screenX - startX
+    const raw = railLeft ? startWidth - dx : startWidth + dx
+    lastWidth = Math.round(Math.min(Math.max(raw, MIN_WIN_WIDTH), Math.max(monitorWidth - railW - 40, MIN_WIN_WIDTH)))
+    // 贴右边缘时右边缘要钉在屏幕边上：宽度变化多少，窗口位置就往回补多少（左边缘跟着光标走）
+    lastDx = railLeft ? startWidth - lastWidth : 0
+    const now = Date.now()
+    if (now - lastSent < 24) return
+    lastSent = now
+    void win.setSize(new LogicalSize(lastWidth, heightLogical))
+    if (railLeft) void win.setPosition(new PhysicalPosition(startOuterX + Math.round(lastDx * scale), startOuterY))
+  }
+  function up() {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', up)
+    // 节流吞掉的最后一次补发出去
+    if (lastWidth) {
+      void win.setSize(new LogicalSize(lastWidth, heightLogical))
+      if (railLeft) void win.setPosition(new PhysicalPosition(startOuterX + Math.round(lastDx * scale), startOuterY))
+    }
+    // 位置大小的记忆和贴边复核交给 Rust 的 settle（拖停 500ms 后自动跑）
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', up)
 }
 
 onMounted(async () => {
@@ -370,7 +458,16 @@ const shellClass = computed(() => [
   <div v-else v-cloak class="shell" :class="shellClass" :style="dock.shellStyle">
     <SideRail class="rail" :side="dock.railPosition" :floating="!dock.docked" />
 
-    <section class="panel">
+    <!-- 窗口宽度把手：贴在页签栏和面板的分界线上（页签栏自己的宽度把手在 SideRail） -->
+    <div
+      v-if="dock.railPosition !== 'top'"
+      class="win-resize"
+      :class="dock.railPosition"
+      title="拖动调整窗口宽度"
+      @pointerdown.prevent="startWinResize($event)"
+    />
+
+    <section id="litedo-panel" class="panel">
       <TopBar :date="date" />
       <div class="content">
         <template v-if="ui.noteId">
@@ -399,15 +496,18 @@ const shellClass = computed(() => [
     </section>
   </div>
 
-  <ContextMenu />
-  <ConfirmDialog />
-  <TodoEditDialog v-if="ui.editor" :todo="ui.editor.todo" :parent-id="ui.editor.parentId" @close="ui.closeEditor()" />
-  <OverdueAskDialog v-if="overdueAsk" @close="closeOverdueAsk" />
-  <ReminderDialog v-if="reminderTodo" :item="reminderTodo" @done="onReminderDone" />
-  <CompletionAnim v-if="ui.completion" :anim="settings.current?.completionAnim || 'cat'" :todo-id="ui.completion.todoId" @done="ui.completion = null" />
+  <!-- 弹层都挂进面板（#litedo-panel）：只盖住面板，不压页签栏；首次引导除外（要逐个高亮页签） -->
+  <Teleport to="#litedo-panel">
+    <ContextMenu />
+    <ConfirmDialog />
+    <TodoEditDialog v-if="ui.editor" :todo="ui.editor.todo" :parent-id="ui.editor.parentId" @close="ui.closeEditor()" />
+    <OverdueAskDialog v-if="overdueAsk" @close="closeOverdueAsk" />
+    <ReminderDialog v-if="reminderTodo" :item="reminderTodo" @done="onReminderDone" />
+    <CompletionAnim v-if="ui.completion" :anim="settings.current?.completionAnim || 'cat'" :todo-id="ui.completion.todoId" @done="ui.completion = null" />
+    <DataLocAsk v-if="settingsLoaded && settings.current?.onboarded && !settings.current.dataLocAsked" @done="ui.perform(() => settings.patch({ dataLocAsked: true }))" />
+    <Toast />
+  </Teleport>
   <Onboarding v-if="settingsLoaded && settings.current && !settings.current.onboarded" @done="ui.perform(() => settings.patch({ onboarded: true }))" />
-  <DataLocAsk v-if="settingsLoaded && settings.current?.onboarded && !settings.current.dataLocAsked" @done="ui.perform(() => settings.patch({ dataLocAsked: true }))" />
-  <Toast />
 </template>
 
 <style scoped>
@@ -417,10 +517,35 @@ const shellClass = computed(() => [
   --win-top: calc(8px * var(--scale));
   --win-right: calc(3px * var(--scale));
   --win-bottom: calc(8px * var(--scale));
+  position: relative;
   display: grid;
   height: 100%;
   padding: var(--win-top) var(--win-right) var(--win-bottom) 0;
   grid-template-columns: var(--rail-w) minmax(0, 1fr);
+}
+
+/* 窗口宽度把手：贴在页签栏和面板的分界线上（页签栏自己的宽度把手在页签栏外侧）
+   贴右边缘（页签栏在左）时分界线在右，贴左边缘时对调；收起和贴顶时不显示 */
+.win-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 25;
+  cursor: ew-resize;
+}
+
+.win-resize.left {
+  left: calc(var(--rail-w) - 3px);
+}
+
+.win-resize.right {
+  right: calc(var(--rail-w) - 3px);
+}
+
+.shell.collapsed .win-resize,
+.shell.rail-top .win-resize {
+  display: none;
 }
 
 /* 贴右边缘（页签栏在面板左边）：面板贴住屏幕右边缘时，右侧不留白 */
@@ -463,6 +588,7 @@ const shellClass = computed(() => [
   flex-direction: column;
   grid-column: 2;
   grid-row: 1;
+  position: relative;
   min-width: 0;
   min-height: 0;
   overflow: hidden;

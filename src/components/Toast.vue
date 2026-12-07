@@ -13,6 +13,8 @@ async function runAction() {
 </script>
 
 <template>
+  <!-- 挂进面板：提示条只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
+  <Teleport to="#litedo-panel">
   <Transition name="toast">
     <div v-if="ui.toast" class="toast" role="status">
       <span class="icon"><Icon :name="ui.toast.icon ?? 'bell'" :size="16" /></span>
@@ -22,11 +24,12 @@ async function runAction() {
       </button>
     </div>
   </Transition>
+  </Teleport>
 </template>
 
 <style scoped>
 .toast {
-  position: fixed;
+  position: absolute;
   bottom: calc(18px * var(--scale));
   left: 50%;
   z-index: 80;

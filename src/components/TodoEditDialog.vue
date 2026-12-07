@@ -480,6 +480,8 @@ function confirmCustom() {
 </script>
 
 <template>
+  <!-- 挂进面板：弹窗只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
+  <Teleport to="#litedo-panel">
   <div class="scrim" @mousedown.self="ui.closeEditor()">
     <div class="dialog">
       <header class="head">
@@ -720,11 +722,12 @@ function confirmCustom() {
       </footer>
     </div>
   </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 64;
   display: flex;
@@ -738,8 +741,8 @@ function confirmCustom() {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(520px, calc(100vw - 32px));
-  max-height: calc(100vh - 48px);
+  width: min(520px, calc(100% - 32px));
+  max-height: calc(100% - 48px);
   border: 1px solid var(--line);
   border-radius: calc(12px * var(--scale));
   background: var(--surface-raised);

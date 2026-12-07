@@ -45,37 +45,41 @@ async function submit() {
 </script>
 
 <template>
-  <div class="scrim" @click.self="emit('close')">
-    <div class="dialog">
-      <div class="d-head"><b>新增便签</b><button class="d-x" @click="emit('close')">×</button></div>
-      <p class="d-hint">创建后会自动打开，可以立即开始记录</p>
-      <label class="d-label">便签名称</label>
-      <input v-model="name" class="d-input" maxlength="20" placeholder="便签名" autofocus @keydown.enter="submit" />
-      <p class="d-hint2">最多20个字符，较长名称会在页签中分行显示</p>
-      <div class="kind-row">
-        <button class="kind" :class="{ on: kind === 'doc' }" @click="kind = 'doc'">
-          <b>普通便签</b><span>自由编辑的一篇文档</span>
-        </button>
-        <button class="kind" :class="{ on: kind === 'timeline' }" @click="kind = 'timeline'">
-          <b>时间轴便签</b><span>带时间的一条条记录</span>
-        </button>
-      </div>
-      <label class="d-label">所属分组</label>
-      <select v-model="groupId" class="d-select">
-        <option value="">不分组（便签库首页）</option>
-        <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
-      </select>
-      <div class="d-foot">
-        <button class="d-btn" @click="emit('close')">取消</button>
-        <button class="d-btn primary" :disabled="busy" @click="submit">创建并打开</button>
+  <!-- 弹窗挂进面板（#litedo-panel）：弹窗按面板居中、只盖住面板，不压页签栏；
+       面板的 clip-path 裁圆角只影响贴到面板圆角上的那几个像素 -->
+  <Teleport to="#litedo-panel">
+    <div class="scrim" @click.self="emit('close')">
+      <div class="dialog">
+        <div class="d-head"><b>新增便签</b><button class="d-x" @click="emit('close')">×</button></div>
+        <p class="d-hint">创建后会自动打开，可以立即开始记录</p>
+        <label class="d-label">便签名称</label>
+        <input v-model="name" class="d-input" maxlength="20" placeholder="便签名" autofocus @keydown.enter="submit" />
+        <p class="d-hint2">最多20个字符，较长名称会在页签中分行显示</p>
+        <div class="kind-row">
+          <button class="kind" :class="{ on: kind === 'doc' }" @click="kind = 'doc'">
+            <b>普通便签</b><span>自由编辑的一篇文档</span>
+          </button>
+          <button class="kind" :class="{ on: kind === 'timeline' }" @click="kind = 'timeline'">
+            <b>时间轴便签</b><span>带时间的一条条记录</span>
+          </button>
+        </div>
+        <label class="d-label">所属分组</label>
+        <select v-model="groupId" class="d-select">
+          <option value="">不分组（便签库首页）</option>
+          <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+        </select>
+        <div class="d-foot">
+          <button class="d-btn" @click="emit('close')">取消</button>
+          <button class="d-btn primary" :disabled="busy" @click="submit">创建并打开</button>
+        </div>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
 .scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 60;
   display: flex;
@@ -86,7 +90,7 @@ async function submit() {
 }
 
 .dialog {
-  width: min(400px, calc(100vw - 32px));
+  width: min(400px, calc(100% - 32px));
   padding: 14px 16px;
   border-radius: calc(12px * var(--scale));
   background: var(--surface-panel);

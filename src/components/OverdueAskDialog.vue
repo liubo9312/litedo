@@ -76,6 +76,8 @@ async function dismiss() {
 </script>
 
 <template>
+  <!-- 挂进面板：只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
+  <Teleport to="#litedo-panel">
   <div class="dialog">
     <p class="dialog-title">逾期任务</p>
     <p class="dialog-text">下面是逾期还没完成的待办。勾选的改到今天，没勾的留在原日期，以后不再每天问。</p>
@@ -102,6 +104,7 @@ async function dismiss() {
       <button v-if="count" class="dialog-btn danger" :disabled="busy" @click="moveToToday">改到今天</button>
     </div>
   </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -182,11 +185,11 @@ async function dismiss() {
 }
 
 .dialog {
-  position: fixed;
+  position: absolute;
   left: 50%;
   top: 40%;
   z-index: 72;
-  width: min(calc(360px * var(--scale)), calc(100vw - 32px));
+  width: min(calc(360px * var(--scale)), calc(100% - 32px));
   padding: calc(14px * var(--scale)) calc(18px * var(--scale)) calc(12px * var(--scale));
   border: 1px solid var(--line);
   border-radius: calc(11px * var(--scale));
