@@ -1,9 +1,12 @@
 <script setup lang="ts">
 // 底部的提示条（卡片样式同原版）：左边图标、中间文字，可以带一个撤销按钮。
 import { useUi } from '../stores/ui'
+import { usePanelTeleport } from '../lib/panelTeleport'
 import Icon from './Icon.vue'
 
 const ui = useUi()
+// 提示条在多个窗口使用：有面板的窗口挂进面板，没有的挂 body
+const { target: tpTarget, ready: tpReady } = usePanelTeleport()
 
 async function runAction() {
   const action = ui.toast?.action
@@ -14,7 +17,7 @@ async function runAction() {
 
 <template>
   <!-- 挂进面板：提示条只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
-  <Teleport to="#litedo-panel">
+  <Teleport v-if="tpReady" :to="tpTarget">
   <Transition name="toast">
     <div v-if="ui.toast" class="toast" role="status">
       <span class="icon"><Icon :name="ui.toast.icon ?? 'bell'" :size="16" /></span>

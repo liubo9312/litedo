@@ -178,6 +178,47 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE note_groups ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
     ",
+    // 15：提醒投递记录去掉指向 todos 的外键（本次更新）：时间轴记录的提醒也用它记
+    //     “已处理”，记录 id 不是待办 id，旧外键会让插入直接报错。SQLite 改不了约束，重建表平移数据。
+    "
+    CREATE TABLE reminder_log_new (
+        todo_id TEXT NOT NULL,
+        remind_at TEXT NOT NULL,
+        handled_at TEXT NOT NULL,
+        PRIMARY KEY (todo_id, remind_at)
+    );
+    INSERT INTO reminder_log_new (todo_id, remind_at, handled_at)
+        SELECT todo_id, remind_at, handled_at FROM reminder_log;
+    DROP TABLE reminder_log;
+    ",
+    // 16：时间轴记录归档（本次更新）：archived = 是否已归档（原时间轴下可查看/恢复）
+    "
+    ALTER TABLE note_records ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+    ",
+    // 17：时间轴自动归档规则（本次更新）：每条时间轴便签一份规则
+    "
+    CREATE TABLE IF NOT EXISTS timeline_archive_rules (
+        note_id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        mode TEXT NOT NULL DEFAULT 'day',
+        keep_amount INTEGER NOT NULL DEFAULT 7,
+        keep_unit TEXT NOT NULL DEFAULT 'day',
+        frequency TEXT NOT NULL DEFAULT 'daily',
+        exec_time TEXT NOT NULL DEFAULT '00:10',
+        last_run_date TEXT,
+        last_run_at TEXT
+    );
+    ",
+    // 18：时间轴记录的关联（本次更新）：记录 ↔ 待办/便签
+    "
+    CREATE TABLE IF NOT EXISTS note_record_links (
+        record_id TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (record_id, target_type, target_id)
+    );
+    ",
 ];
 
 /// 打开（或新建）数据库，并补齐到最新结构。

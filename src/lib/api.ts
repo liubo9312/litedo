@@ -24,6 +24,9 @@ import type {
   Note,
   NoteGroup,
   NoteRecord,
+  RecordLink,
+  RecordLinkInput,
+  TimelineArchiveRule,
   Settings,
   Tag,
   Todo,
@@ -64,10 +67,10 @@ export const api = {
     setOverdueKept: (id: string, kept: boolean) => call<void>('todo_set_overdue_kept', { id, kept }),
     /** 到点还没处理的提醒（B-05 消息中心） */
     remindersDue: () => call<RemindItem[]>('reminders_due'),
-    dismissReminder: (id: string, remindAt: string, stepId?: string | null) =>
-      call<void>('reminder_dismiss', { id, remindAt, stepId: stepId ?? null }),
-    snoozeReminder: (id: string, nextAt: string, stepId?: string | null) =>
-      call<void>('reminder_snooze', { id, nextAt, stepId: stepId ?? null }),
+    dismissReminder: (id: string, remindAt: string, stepId?: string | null, recordId?: string | null) =>
+      call<void>('reminder_dismiss', { id, remindAt, stepId: stepId ?? null, recordId: recordId ?? null }),
+    snoozeReminder: (id: string, nextAt: string, stepId?: string | null, recordId?: string | null) =>
+      call<void>('reminder_snooze', { id, nextAt, stepId: stepId ?? null, recordId: recordId ?? null }),
     remove: (id: string) => call<void>('todo_delete', { id }),
     restore: (id: string) => call<void>('todo_restore', { id }),
     purge: (id: string) => call<void>('todo_purge', { id }),
@@ -151,7 +154,16 @@ export const api = {
     trash: (id: string) => call<void>('notes_trash', { id }),
     restore: (id: string) => call<void>('notes_restore', { id }),
     purge: (id: string) => call<void>('notes_purge', { id }),
-    records: (noteId: string) => call<NoteRecord[]>('notes_records', { noteId }),
+    records: (noteId: string, archived?: boolean) => call<NoteRecord[]>('notes_records', { noteId, archived: archived ?? false }),
+    recordLinks: (noteId: string) => call<RecordLink[]>('notes_record_links', { noteId }),
+    setRecordLinks: (recordId: string, links: RecordLinkInput[]) =>
+      call<void>('notes_record_links_set', { recordId, links }),
+    setRecordArchived: (noteId: string, recordId: string, archived: boolean) =>
+      call<void>('notes_set_record_archived', { noteId, recordId, archived }),
+    timelineRuleGet: (noteId: string) => call<TimelineArchiveRule>('timeline_rule_get', { noteId }),
+    timelineRuleSave: (rule: TimelineArchiveRule) => call<void>('timeline_rule_save', { rule }),
+    setRecordArchived: (noteId: string, recordId: string, archived: boolean) =>
+      call<void>('notes_set_record_archived', { noteId, recordId, archived }),
     addRecord: (noteId: string, input: { happenedAt: string; content: string; remindAt: string | null }) =>
       call<NoteRecord>('notes_add_record', { noteId, input }),
     updateRecord: (noteId: string, recordId: string, input: { happenedAt: string; content: string; remindAt: string | null }) =>

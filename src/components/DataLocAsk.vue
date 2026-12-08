@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // 首次启动的数据位置询问：默认在 C 盘 AppData，可当场改到其他盘（自动迁移后重启生效）。
 import { ref } from 'vue'
+import { usePanelTeleport } from '../lib/panelTeleport'
 import { api, messageOf } from '../lib/api'
 import { useUi } from '../stores/ui'
 
 const emit = defineEmits<{ done: [] }>()
+const { target: tpTarget } = usePanelTeleport()
 const ui = useUi()
 const busy = ref(false)
 
@@ -44,7 +46,7 @@ async function chooseCustom() {
 
 <template>
   <!-- 挂进面板：只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
-  <Teleport to="#litedo-panel">
+  <Teleport :to="tpTarget">
   <div class="dl-scrim">
     <div class="dl-card">
       <h3 class="dl-title">数据保存在哪里？</h3>

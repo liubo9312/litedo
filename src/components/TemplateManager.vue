@@ -2,12 +2,14 @@
 // 待办模板（E-09）：最多 50 个。模板 = 名称 + 待办标题 + 安排日期规则 + 优先级 + 子任务 + 备注 + 标签。
 // 「使用」按规则算出日期建一条待办（子任务逐行、标签按名匹配缺了就建）。
 import { onMounted, ref } from 'vue'
+import { usePanelTeleport } from '../lib/panelTeleport'
 import { api } from '../lib/api'
 import { useTodos } from '../stores/todos'
 import { useUi } from '../stores/ui'
 import type { TodoTemplate } from '../types'
 
 const emit = defineEmits<{ close: [] }>()
+const { target: tpTarget } = usePanelTeleport()
 const ui = useUi()
 const todos = useTodos()
 
@@ -142,7 +144,7 @@ async function useTemplate(t: TodoTemplate) {
 
 <template>
   <!-- 挂进面板：不压页签栏，见 NoteCreateDialog -->
-  <Teleport to="#litedo-panel">
+  <Teleport :to="tpTarget">
     <div class="scrim" @click.self="emit('close')">
       <div class="tm-card">
         <div class="tm-head">

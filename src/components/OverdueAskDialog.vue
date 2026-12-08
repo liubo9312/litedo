@@ -3,6 +3,7 @@
 // 勾选的普通任务改到今天，没勾的明确保留（不再每天问，重新改期后恢复）；
 // 可以顺便记住以后逾期怎么处理。关掉窗口只是暂不处理，当天不再问。
 import { computed, onMounted, ref } from 'vue'
+import { usePanelTeleport } from '../lib/panelTeleport'
 import { api } from '../lib/api'
 import { todayString } from '../lib/date'
 import type { Todo } from '../types'
@@ -11,6 +12,7 @@ import { useTodos } from '../stores/todos'
 import { useUi } from '../stores/ui'
 
 const emit = defineEmits<{ close: [] }>()
+const { target: tpTarget } = usePanelTeleport()
 
 const settings = useSettings()
 const todos = useTodos()
@@ -77,7 +79,7 @@ async function dismiss() {
 
 <template>
   <!-- 挂进面板：只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
-  <Teleport to="#litedo-panel">
+  <Teleport :to="tpTarget">
   <div class="dialog">
     <p class="dialog-title">逾期任务</p>
     <p class="dialog-text">下面是逾期还没完成的待办。勾选的改到今天，没勾的留在原日期，以后不再每天问。</p>

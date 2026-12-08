@@ -1,11 +1,11 @@
 {
-  "version": "0.2.5",
-  "notes": "LiteDo 0.2.5",
-  "pub_date": "2026-12-07T04:46:52.252Z",
+  "version": "0.2.6",
+  "notes": "LiteDo 0.2.6",
+  "pub_date": "2026-12-08T10:38:21.300Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSDN3NitNTDliOEY0OUlJSit0dmFsNjNUWUhvamx3a2s1YXNadlpTVi9GNDI2blFiWHN4RTM3bTVPeUdhSG1wUU1sL1ZQTGRhY2VkN0M0am1BeGc3bmNTR2Q0QzhLbXdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjE4ODExCWZpbGU6TGl0ZURvXzAuMi41X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjIuNQpjZ1hxZTJzY25LckRMcHNWSWJsdnB1cThnNlhrNURoYUhjZmk2RXdLZWdVWDZSOGNYdmVpd1Z2VjZaOFlrZjkxVHpVR3BTTmpFc05INEdCMktHaE1DUT09Cg==",
-      "url": "https://github.com/liubo9312/litedo/releases/download/v0.2.5/LiteDo_0.2.5_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSSDN3NitNTDliOEUyb1NpTlVRaExia1Q4d21sMjRQRWh3WlZ4WGpVVk50MFd1MnJaQk5ZSnNwcy9Qc2ozYUtBSlBySG5HWGk3bGpPaWZFVzV2YWV4dnU4Qk9hUG12M3c4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzI2MTAxCWZpbGU6TGl0ZURvXzAuMi42X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjIuNgo5RjBjU1JCYUZEc0NYVUc5TWNlUDhBTC9pZzdmYWdmZ012aWJIUjI0bmlReDhqSjZGNlVHTyszaDJSV3lXU0J4OGhxeUdkaWtTVCtJbEhDUDd2WktDdz09Cg==",
+      "url": "https://github.com/liubo9312/litedo/releases/download/v0.2.6/LiteDo_0.2.6_x64-setup.exe"
     }
   }
 }

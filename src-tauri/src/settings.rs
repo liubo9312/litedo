@@ -561,7 +561,7 @@ impl Default for Settings {
             done_steps_end: true,
             show_details: false,
             detail_lines: 3,
-            notify_system: false,
+            notify_system: true,
             notify_badge: true,
             notify_tray_blink: false,
             dnd_start: String::from("22:00"),

@@ -24,7 +24,7 @@ mod todos;
 mod tray;
 mod window;
 
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 /// 待办、标签或清单有改动。所有窗口听到后重新取数。
 pub const TODOS_CHANGED: &str = "todos-changed";
@@ -104,6 +104,11 @@ pub fn run() {
             commands::notes_restore,
             commands::notes_purge,
             commands::notes_records,
+            commands::notes_set_record_archived,
+            commands::notes_record_links,
+            commands::notes_record_links_set,
+            commands::timeline_rule_get,
+            commands::timeline_rule_save,
             commands::notes_add_record,
             commands::notes_update_record,
             commands::notes_delete_record,
@@ -240,6 +245,20 @@ pub fn run() {
             app.manage(window::SaveCounter::default());
             window::create(app, &settings)?;
             tray::build(app)?;
+            // 时间轴自动归档（本次更新）：后台线程每分钟巡检一次，到点该跑的规则自动补做
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    let db = handle.state::<crate::db::Db>();
+                    let tick = db.write(|conn| crate::notes::archive_tick(conn));
+                    if let Ok((_, total)) = tick {
+                        if total > 0 {
+                            let _ = handle.emit(crate::TODOS_CHANGED, ());
+                        }
+                    }
+                });
+            }
             // Z-03 托盘闪烁：每 30 秒检查到期提醒，开了开关就闪烁，处理完自动停
             {
                 let handle = app.handle().clone();

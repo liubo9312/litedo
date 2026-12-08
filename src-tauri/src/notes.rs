@@ -1,6 +1,7 @@
 //! 便签（L 组 / M 组 / N 组）：普通便签和时间轴便签的数据层。
 //! 普通便签正文是 HTML（contenteditable 编辑器产出）；时间轴便签的记录在 note_records 表。
 
+use chrono::Local;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +61,7 @@ pub struct NoteRecord {
     pub happened_at: String,
     pub content: String,
     pub remind_at: Option<String>,
+    pub archived: bool,
 }
 
 fn map_note(row: &rusqlite::Row) -> rusqlite::Result<Note> {
@@ -187,21 +189,269 @@ pub fn purge(conn: &Connection, id: &str) -> AppResult<()> {
 
 // ---- 时间轴便签的记录（M 组） ----
 
-pub fn list_records(conn: &Connection, note_id: &str) -> AppResult<Vec<NoteRecord>> {
+pub fn list_records(conn: &Connection, note_id: &str, archived: bool) -> AppResult<Vec<NoteRecord>> {
     let mut stmt = conn.prepare(
-        "SELECT id, note_id, happened_at, content, remind_at FROM note_records
-         WHERE note_id = ?1 ORDER BY happened_at DESC, created_at DESC",
+        "SELECT id, note_id, happened_at, content, remind_at, archived FROM note_records
+         WHERE note_id = ?1 AND archived = ?2 ORDER BY happened_at DESC, created_at DESC",
     )?;
-    let rows = stmt.query_map(params![note_id], |row| {
+    let rows = stmt.query_map(params![note_id, archived], |row| {
         Ok(NoteRecord {
             id: row.get("id")?,
             note_id: row.get("note_id")?,
             happened_at: row.get("happened_at")?,
             content: row.get("content")?,
             remind_at: row.get("remind_at")?,
+            archived: row.get("archived")?,
         })
     })?;
     Ok(rows.flatten().collect())
+}
+
+// ---- 时间轴自动归档（本次更新） ----
+
+/// 一条时间轴便签的自动归档规则。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveRule {
+    pub note_id: String,
+    pub enabled: bool,
+    /// 按天 day / 按周 week / 按月 month / 自定义 custom
+    pub mode: String,
+    pub keep_amount: i64,
+    /// 天 day / 周 week / 月 month
+    pub keep_unit: String,
+    /// 每天 daily / 每周 weekly / 每月 monthly
+    pub frequency: String,
+    /// HH:mm
+    pub exec_time: String,
+    /// 最近一次执行落在哪一天（同一天内不重复跑）
+    pub last_run_date: Option<String>,
+    pub last_run_at: Option<String>,
+}
+
+impl Default for ArchiveRule {
+    fn default() -> Self {
+        Self {
+            note_id: String::new(),
+            enabled: false,
+            mode: String::from("day"),
+            keep_amount: 7,
+            keep_unit: String::from("day"),
+            frequency: String::from("daily"),
+            exec_time: String::from("00:10"),
+            last_run_date: None,
+            last_run_at: None,
+        }
+    }
+}
+
+fn rule_row(row: &rusqlite::Row) -> rusqlite::Result<ArchiveRule> {
+    Ok(ArchiveRule {
+        note_id: row.get("note_id")?,
+        enabled: row.get::<_, i64>("enabled")? != 0,
+        mode: row.get("mode")?,
+        keep_amount: row.get("keep_amount")?,
+        keep_unit: row.get("keep_unit")?,
+        frequency: row.get("frequency")?,
+        exec_time: row.get("exec_time")?,
+        last_run_date: row.get("last_run_date")?,
+        last_run_at: row.get("last_run_at")?,
+    })
+}
+
+pub fn archive_rule_get(conn: &Connection, note_id: &str) -> AppResult<ArchiveRule> {
+    let mut stmt = conn.prepare(
+        "SELECT note_id, enabled, mode, keep_amount, keep_unit, frequency, exec_time, last_run_date, last_run_at
+         FROM timeline_archive_rules WHERE note_id = ?1",
+    )?;
+    let rule = stmt
+        .query_row(params![note_id], rule_row)
+        .optional()?
+        .unwrap_or_else(|| ArchiveRule { note_id: note_id.to_string(), ..ArchiveRule::default() });
+    Ok(rule)
+}
+
+pub fn archive_rule_save(conn: &Connection, rule: &ArchiveRule) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO timeline_archive_rules
+         (note_id, enabled, mode, keep_amount, keep_unit, frequency, exec_time, last_run_date, last_run_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(note_id) DO UPDATE SET
+           enabled = ?2, mode = ?3, keep_amount = ?4, keep_unit = ?5,
+           frequency = ?6, exec_time = ?7, last_run_date = ?8, last_run_at = ?9",
+        params![
+            rule.note_id,
+            rule.enabled as i64,
+            rule.mode,
+            rule.keep_amount,
+            rule.keep_unit,
+            rule.frequency,
+            rule.exec_time,
+            rule.last_run_date,
+            rule.last_run_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// keep_unit 折算成天数。
+fn unit_days(unit: &str) -> i64 {
+    match unit {
+        "week" => 7,
+        "month" => 30,
+        _ => 1,
+    }
+}
+
+/// 执行一条便签的自动归档：把截止日期之前的记录标记归档（今天的、带提醒的保留）。
+/// 返回本次归档的条数。
+pub fn archive_run_note(conn: &Connection, rule: &ArchiveRule) -> AppResult<usize> {
+    use chrono::Datelike;
+    let today = Local::now().date_naive();
+    let keep = rule.keep_amount.max(1) * unit_days(&rule.keep_unit);
+    let cutoff = today - chrono::Duration::days(keep);
+    let cutoff = cutoff.format("%Y-%m-%d").to_string();
+    let today = today.format("%Y-%m-%d").to_string();
+    let archived = conn.execute(
+        "UPDATE note_records SET archived = 1
+         WHERE note_id = ?1 AND archived = 0
+           AND substr(happened_at, 1, 10) < ?2
+           AND substr(happened_at, 1, 10) < ?3
+           AND remind_at IS NULL",
+        params![rule.note_id, &cutoff, &today],
+    )?;
+    let now = crate::timeutil::now_stamp();
+    let run_date = &now[..10];
+    conn.execute(
+        "UPDATE timeline_archive_rules SET last_run_date = ?1, last_run_at = ?2 WHERE note_id = ?3",
+        params![run_date, &now, rule.note_id],
+    )?;
+    Ok(archived)
+}
+
+/// 巡检：把到点该跑的规则都跑一遍（前端/后台定时调用；启动后首次调用即“补做”）。
+/// 返回 (便签数, 归档条数)。
+pub fn archive_tick(conn: &Connection) -> AppResult<(usize, usize)> {
+    use chrono::Datelike;
+    let now = Local::now();
+    let today = now.format("%Y-%m-%d").to_string();
+    let hhmm = now.format("%H:%M").to_string();
+    let iso_week = i64::from(now.iso_week().year()) * 100 + i64::from(now.iso_week().week());
+    let month = format!("{:04}{:02}", now.year(), now.month());
+    let mut stmt = conn.prepare(
+        "SELECT note_id, mode, keep_amount, keep_unit, frequency, exec_time, last_run_date, last_run_at
+         FROM timeline_archive_rules WHERE enabled = 1",
+    )?;
+    let rules = stmt
+        .query_map([], rule_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut notes = 0;
+    let mut total = 0;
+    for mut rule in rules {
+        // 频率判重：天=今天没跑过；周=本周没跑过；月=本月没跑过
+        let due = match rule.frequency.as_str() {
+            "weekly" => {
+                let last = rule.last_run_date.as_deref().map(|d| {
+                    let parsed = chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d");
+                    parsed.map(|d| i64::from(d.year()) * 100 + i64::from(d.iso_week().week())).unwrap_or(0)
+                }).unwrap_or(0);
+                last != iso_week
+            }
+            "monthly" => {
+                let last = rule.last_run_date.as_deref().map(|d| {
+                    let parsed = chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d");
+                    parsed.map(|d| format!("{:04}{:02}", d.year(), d.month())).unwrap_or_default()
+                }).unwrap_or_default();
+                last != month
+            }
+            _ => rule.last_run_date.as_deref() != Some(today.as_str()),
+        };
+        if !due {
+            continue;
+        }
+        // 到了执行时间（或已过点）才跑；catch-up 靠这里天然覆盖
+        if rule.exec_time > hhmm {
+            continue;
+        }
+        let n = archive_run_note(conn, &rule)?;
+        notes += 1;
+        total += n;
+    }
+    Ok((notes, total))
+}
+
+// ---- 时间轴记录的关联（本次更新）：记录 ↔ 待办/便签 ----
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordLink {
+    pub record_id: String,
+    /// todo | note
+    pub target_type: String,
+    pub target_id: String,
+    /// 目标标题（待办标题/便签名，方便前端直接显示）
+    pub title: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordLinkInput {
+    pub target_type: String,
+    pub target_id: String,
+}
+
+/// 一条便签下全部记录的关联（带目标标题）。
+pub fn record_links_for_note(conn: &Connection, note_id: &str) -> AppResult<Vec<RecordLink>> {
+    let mut out: Vec<RecordLink> = Vec::new();
+    // 待办关联
+    let mut stmt = conn.prepare(
+        "SELECT l.record_id, l.target_id, COALESCE(t.title, '') FROM note_record_links l
+         JOIN todos t ON t.id = l.target_id
+         WHERE l.target_type = 'todo'
+           AND EXISTS (SELECT 1 FROM note_records r WHERE r.id = l.record_id AND r.note_id = ?1)",
+    )?;
+    let rows = stmt.query_map(params![note_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+    })?;
+    for r in rows.flatten() {
+        out.push(RecordLink { record_id: r.0, target_type: String::from("todo"), target_id: r.1, title: r.2 });
+    }
+    // 便签关联
+    let mut stmt = conn.prepare(
+        "SELECT l.record_id, l.target_id, COALESCE(n.title, '') FROM note_record_links l
+         JOIN notes n ON n.id = l.target_id
+         WHERE l.target_type = 'note'
+           AND EXISTS (SELECT 1 FROM note_records r WHERE r.id = l.record_id AND r.note_id = ?1)",
+    )?;
+    let rows = stmt.query_map(params![note_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+    })?;
+    for r in rows.flatten() {
+        out.push(RecordLink { record_id: r.0, target_type: String::from("note"), target_id: r.1, title: r.2 });
+    }
+    Ok(out)
+}
+
+/// 覆盖式保存一条记录的关联。
+pub fn record_links_set(conn: &Connection, record_id: &str, links: &[RecordLinkInput]) -> AppResult<()> {
+    conn.execute("DELETE FROM note_record_links WHERE record_id = ?1", params![record_id])?;
+    let now = crate::timeutil::now_stamp();
+    for link in links {
+        conn.execute(
+            "INSERT OR IGNORE INTO note_record_links (record_id, target_type, target_id, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![record_id, link.target_type, link.target_id, now],
+        )?;
+    }
+    Ok(())
+}
+
+/// 归档/恢复一条时间轴记录（本次更新）。
+pub fn set_record_archived(conn: &Connection, note_id: &str, record_id: &str, archived: bool) -> AppResult<()> {
+    conn.execute(
+        "UPDATE note_records SET archived = ?1 WHERE id = ?2 AND note_id = ?3",
+        params![archived, record_id, note_id],
+    )?;
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -224,7 +474,7 @@ pub fn add_record(conn: &Connection, note_id: &str, input: &RecordInput) -> AppR
         params![id, note_id, input.happened_at, input.content, input.remind_at, now],
     )?;
     conn.execute("UPDATE notes SET updated_at = ?1 WHERE id = ?2", params![now, note_id])?;
-    let mut stmt = conn.prepare("SELECT id, note_id, happened_at, content, remind_at FROM note_records WHERE id = ?1")?;
+    let mut stmt = conn.prepare("SELECT id, note_id, happened_at, content, remind_at, archived FROM note_records WHERE id = ?1")?;
     let rec = stmt
         .query_row(params![id], |row| {
             Ok(NoteRecord {
@@ -233,6 +483,7 @@ pub fn add_record(conn: &Connection, note_id: &str, input: &RecordInput) -> AppR
                 happened_at: row.get("happened_at")?,
                 content: row.get("content")?,
                 remind_at: row.get("remind_at")?,
+                archived: row.get("archived")?,
             })
         })
         .map_err(|_| AppError::Msg("保存失败".into()))?;

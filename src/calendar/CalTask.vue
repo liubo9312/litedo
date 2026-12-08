@@ -96,6 +96,7 @@ const timeBelow = computed(() => {
     @drop.stop="onChipDrop"
     @dragend.stop="setDraggingChip(null)"
     @dblclick.stop="ui.openEditor(todo)"
+    @contextmenu.prevent.stop="ui.openMenu($event, todo)"
   >
     <button class="circle" :class="{ checked: todo.done }" :title="todo.done ? '标为未完成' : '标为已完成'" @click.stop="cal.toggleDone(todo)">
       <svg v-if="todo.done" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

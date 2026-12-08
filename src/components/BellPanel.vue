@@ -18,6 +18,11 @@ const ui = useUi()
 
 const items = ref<RemindItem[]>([])
 const snoozeOpen = ref<string | null>(null) // 正在展开“再提醒”菜单的那条
+
+/** 展开键：待办=待办 id+子任务 id；记录=便签 id+记录 id，互不冲突 */
+function itemKey(item: RemindItem): string {
+  return item.todoId + (item.stepId ?? '') + (item.recordId ?? '')
+}
 const busy = ref(false)
 
 const SNOOZES = [
@@ -56,7 +61,7 @@ function nextAt(minutes: number): string {
 async function dismiss(item: RemindItem) {
   busy.value = true
   try {
-    await ui.perform(() => api.todos.dismissReminder(item.todoId, item.remindAt, item.stepId))
+    await ui.perform(() => api.todos.dismissReminder(item.todoId, item.remindAt, item.stepId, item.recordId ?? null))
     await load()
   } finally {
     busy.value = false
@@ -66,7 +71,7 @@ async function dismiss(item: RemindItem) {
 async function snooze(item: RemindItem, minutes: number) {
   busy.value = true
   try {
-    await ui.perform(() => api.todos.snoozeReminder(item.todoId, nextAt(minutes), item.stepId))
+    await ui.perform(() => api.todos.snoozeReminder(item.todoId, nextAt(minutes), item.stepId, item.recordId ?? null))
     snoozeOpen.value = null
     await load()
     ui.notify('提醒已往后推')
@@ -126,18 +131,19 @@ const heading = computed(() => `${items.value.length} 条提醒`)
     <template v-if="items.length">
       <p class="head">{{ heading }}</p>
       <div class="list">
-        <div v-for="item in items" :key="item.todoId + (item.stepId ?? '')" class="msg">
+        <div v-for="item in items" :key="item.todoId + (item.stepId ?? '') + (item.recordId ?? '')" class="msg">
           <p class="msg-title" :title="titleToPlain(item.title)">{{ titleToPlain(item.title) }}</p>
           <p class="msg-time">原定提醒时间：{{ originalTime(item) }}</p>
           <div class="msg-actions">
-            <button class="msg-btn" :disabled="busy" @click="snoozeOpen = snoozeOpen === item.todoId ? null : item.todoId">
+            <button class="msg-btn" :disabled="busy" @click="snoozeOpen = itemKey(item) === snoozeOpen ? null : itemKey(item)">
               再提醒
             </button>
             <button class="msg-btn" :disabled="busy" @click="dismiss(item)">忽略</button>
             <button class="msg-btn" :disabled="busy" @click="locate(item)">打开</button>
-            <button class="msg-btn primary" :disabled="busy" @click="complete(item)">完成</button>
+            <button v-if="!item.recordId" class="msg-btn primary" :disabled="busy" @click="complete(item)">完成</button>
+            <button v-else class="msg-btn primary" :disabled="busy" @click="locate(item)">打开</button>
           </div>
-          <div v-if="snoozeOpen === item.todoId" class="snooze-inline">
+          <div v-if="snoozeOpen === itemKey(item)" class="snooze-inline">
             <button
               v-for="option in SNOOZES"
               :key="option.minutes"

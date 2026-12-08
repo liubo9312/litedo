@@ -3,6 +3,7 @@
 // 新建分组 / 新建便签 / 更多(导出·归档·删除·侧边全部显示·收起) / 搜索 / 全选 / 展示方式。
 // 分组行和便签卡上的开关 = 是否在侧边页签栏显示；卡片勾选 = 批量操作对象。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { usePanelTeleport } from '../lib/panelTeleport'
 import { api } from '../lib/api'
 import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
@@ -10,6 +11,7 @@ import type { Note, NoteGroup } from '../types'
 import NoteCreateDialog from './NoteCreateDialog.vue'
 
 const notes = useNotes()
+const { target: tpTarget } = usePanelTeleport()
 const ui = useUi()
 
 const groups = ref<NoteGroup[]>([])
@@ -455,7 +457,7 @@ async function sideAll(show: boolean) {
     <NoteCreateDialog v-if="createOpen" @close="createOpen = false" @created="onCreated" />
 
     <!-- 新建分组（挂进面板：不压页签栏，见 NoteCreateDialog） -->
-    <Teleport to="#litedo-panel">
+    <Teleport :to="tpTarget">
       <div v-if="groupOpen" class="scrim" @click.self="groupOpen = false">
         <div class="dialog small">
           <div class="d-head"><b>新建分组</b><button class="d-x" @click="groupOpen = false">×</button></div>

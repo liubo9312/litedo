@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // 完成动画（F-12）：今天的待办全部完成时播放，可撤销最后一条；4.5 秒自动消失。
 import { computed, onMounted, ref } from 'vue'
+import { usePanelTeleport } from '../lib/panelTeleport'
 import { api } from '../lib/api'
 import { useTodos } from '../stores/todos'
 import { useUi } from '../stores/ui'
 import CatFace from './CatFace.vue'
 
 const props = defineProps<{ anim: string; todoId: string }>()
+const { target: tpTarget } = usePanelTeleport()
 const emit = defineEmits<{ done: [] }>()
 
 const leaving = ref(false)
@@ -34,7 +36,7 @@ const isCat = computed(() => (props.anim || 'cat') !== 'check')
 
 <template>
   <!-- 挂进面板：完成动画只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
-  <Teleport to="#litedo-panel">
+  <Teleport :to="tpTarget">
   <div class="anim-scrim" :class="{ leaving }" @click="close">
     <div class="anim-card" @click.stop>
       <CatFace v-if="isCat" expr="happy" :size="88" class="anim-cat" />

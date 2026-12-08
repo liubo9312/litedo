@@ -2,11 +2,13 @@
 // 新增便签弹窗（本次更新从便签库抽取共享）：便签库「新建便签」和侧边栏「＋」都用它。
 // 创建后 emit created(便签id)，由调用方决定打开/刷新。
 import { computed, ref } from 'vue'
+import { usePanelTeleport } from '../lib/panelTeleport'
 import { api } from '../lib/api'
 import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 
 const props = withDefaults(defineProps<{ defaultGroupId?: string | null }>(), { defaultGroupId: null })
+const { target: tpTarget } = usePanelTeleport()
 const emit = defineEmits<{ close: []; created: [noteId: string] }>()
 
 const notes = useNotes()
@@ -47,7 +49,7 @@ async function submit() {
 <template>
   <!-- 弹窗挂进面板（#litedo-panel）：弹窗按面板居中、只盖住面板，不压页签栏；
        面板的 clip-path 裁圆角只影响贴到面板圆角上的那几个像素 -->
-  <Teleport to="#litedo-panel">
+  <Teleport :to="tpTarget">
     <div class="scrim" @click.self="emit('close')">
       <div class="dialog">
         <div class="d-head"><b>新增便签</b><button class="d-x" @click="emit('close')">×</button></div>

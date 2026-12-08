@@ -7,11 +7,14 @@ import { api } from '../lib/api'
 import { PALETTE } from '../lib/palette'
 import type { Tag } from '../types'
 import { useCollections } from '../stores/collections'
+import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 import Icon from '../components/Icon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 
 const collections = useCollections()
+// 主题/皮肤变量（--line/--surface-panel/--scale 等）都从设置来：不加载的话弹窗/确认框会全部透明、没有边框圆角
+const settings = useSettings()
 const ui = useUi()
 
 const usage = ref<Record<string, number>>({})
@@ -27,6 +30,7 @@ const unlisteners: UnlistenFn[] = []
 const tags = computed(() => collections.tags)
 
 onMounted(async () => {
+  await settings.load() // 先把主题变量挂上（弹窗/边框/圆角的样式都依赖）
   await collections.load()
   await loadUsage()
   unlisteners.push(await listen('todos-changed', async () => {
@@ -214,7 +218,10 @@ async function drop(index: number) {
 .tag-manager {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: calc(100vh - 12px);
+  margin: 6px;
+  border: 1px solid var(--panel-border);
+  border-radius: calc(12px * var(--scale));
   background: var(--surface-panel);
   color: var(--text-1);
 }

@@ -1,8 +1,29 @@
 // 农历与节日（日历视图日期格里显示）。
 // 数据表见 lunar-data.ts（1900-2099，zhdate 逐月核对生成）。
 // 节日分三套：农历传统节日、公历节日、浮动节日（母亲节/父亲节/感恩节）。
+// 节气表见 lunar-table.ts（sTermInfo，jjonline/calendar.js 社区标准数据）。
 
 import { LUNAR_DATA } from './lunar-data'
+import { S_TERM_INFO } from './lunar-table'
+
+const TERM_NAMES = ['小寒', '大寒', '立春', '雨水', '惊蛰', '春分', '清明', '谷雨', '立夏', '小满', '芒种', '夏至', '小暑', '大暑', '立秋', '处暑', '白露', '秋分', '寒露', '霜降', '立冬', '小雪', '大雪', '冬至']
+
+/** 当天是节气则返回节名（第 n 个节气：小寒在 1 月=n1/n2，立春 2 月……即 2*月-1、2*月） */
+function termOfDay(day: string): string | null {
+  const y = Number(day.slice(0, 4))
+  const m = Number(day.slice(5, 7))
+  const d = Number(day.slice(8, 10))
+  if (y < 1900 || y > 2100) return null
+  const table = S_TERM_INFO[y - 1900]
+  const calc: number[] = []
+  for (let i = 0; i < table.length; i += 5) {
+    const chunk = Number.parseInt('0x' + table.slice(i, i + 5)).toString()
+    calc.push(Number(chunk[0]), Number(chunk.slice(1, 3)), Number(chunk[3]), Number(chunk.slice(4, 6)))
+  }
+  if (d === calc[2 * m - 2]) return TERM_NAMES[2 * m - 2]
+  if (d === calc[2 * m - 1]) return TERM_NAMES[2 * m - 1]
+  return null
+}
 
 const MONTH_NAMES: Record<number, string> = {
   1: '正月',
@@ -136,6 +157,8 @@ export function lunarMark(day: string): { text: string; festival: boolean } {
   // 节日优先于"初一显示月名"：春节、寒衣节都在初一并要显示节名
   const fest = !parts.isLeap ? LUNAR_FESTIVALS[`${parts.month}-${parts.day}`] : undefined
   if (fest) return { text: fest, festival: true }
+  const term = termOfDay(day)
+  if (term) return { text: term, festival: true }
   if (parts.day === 1) {
     return { text: parts.monthName, festival: false }
   }

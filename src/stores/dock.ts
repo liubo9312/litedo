@@ -74,6 +74,8 @@ export const useDock = defineStore('dock', () => {
 
   async function expand() {
     if (!collapsed.value || pending.value) return
+    // 刚收起的短锁内不响应任何展开（贴边收起时鼠标多半就在条上，误点/误手势会立马把面板顶开）
+    if (Date.now() < hoverLock) return
     pending.value = true
     try {
       apply(await api.dock.expand())

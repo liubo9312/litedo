@@ -2,13 +2,16 @@
 // 全局确认框（K-07 删除清单、K-01 未保存离开都走它）。样式同右键菜单里的删除确认。
 // 通过 ui.ask() 弹出，点按钮后 ui.answerConfirm() 把结果带回给等待方。
 import { useUi } from '../stores/ui'
+import { usePanelTeleport } from '../lib/panelTeleport'
 
 const ui = useUi()
+// 确认框在多个窗口使用（标签管理等）：有面板的窗口挂进面板，没有的挂 body
+const { target: tpTarget, ready: tpReady } = usePanelTeleport()
 </script>
 
 <template>
   <!-- 挂进面板：确认框只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
-  <Teleport to="#litedo-panel">
+  <Teleport v-if="tpReady" :to="tpTarget">
     <div v-if="ui.confirm" class="dialog">
       <p class="dialog-title">{{ ui.confirm.title }}</p>
       <p class="dialog-text">{{ ui.confirm.text }}</p>

@@ -427,6 +427,7 @@ function toggleInStr(list: string[], value: string) {
                 @dragend="disarmDrag"
                 @dragstart="dragStart(todo, $event)"
                 @dblclick="openEditor(todo)"
+                @contextmenu.prevent="ui.openMenu($event, todo)"
               >
                 <button
                   v-if="todo.steps.length"
@@ -845,7 +846,7 @@ button.chev:hover {
 }
 
 .settings-scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 50;
   background: rgb(0 0 0 / 32%);
@@ -855,8 +856,8 @@ button.chev:hover {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: min(460px, calc(100vw - 40px));
-  max-height: calc(100vh - 60px);
+  width: min(460px, calc(100% - 32px));
+  max-height: calc(100% - 48px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line);

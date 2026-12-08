@@ -83,7 +83,7 @@ const titleText = computed(() => `${props.todo.startTime ? `${props.todo.startTi
     @drop.stop="onChipDrop"
     @dragend.stop="setDraggingChip(null)"
     @click.stop="ui.openEditor(todo)"
-  >
+    @contextmenu.prevent.stop="ui.openMenu($event, todo)">
     <button
       class="chip-circle"
       :class="{ checked: todo.done }"

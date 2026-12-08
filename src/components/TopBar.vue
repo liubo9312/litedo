@@ -133,7 +133,7 @@ function previewDot(skin: Skin) {
       <button
         class="tool mute"
         :class="{ on: autoCollapse }"
-        :title="autoCollapse ? '关闭自动收起' : '开启自动收起：鼠标离开面板后收起'"
+        :title="autoCollapse ? '关闭自动收起' : '开启自动收起：贴住边缘或鼠标离开后收起'"
         @click="flip('autoCollapse')"
       >
         <Icon name="collapse-right" />

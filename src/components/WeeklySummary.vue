@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // 本周归纳（F-14）：把本周（或当天）的待办整理成文字版，可复制去粘贴。
 import { computed, onMounted, ref } from 'vue'
+import { usePanelTeleport } from '../lib/panelTeleport'
 import { invoke } from '@tauri-apps/api/core'
 import Icon from './Icon.vue'
 import { useUi } from '../stores/ui'
 
 const ui = useUi()
+const { target: tpTarget } = usePanelTeleport()
 
 interface DayBucket {
   label: string
@@ -76,7 +78,7 @@ async function copy(text: string, what: 'day' | 'week') {
 
 <template>
   <!-- 挂进面板：不压页签栏，见 NoteCreateDialog -->
-  <Teleport to="#litedo-panel">
+  <Teleport :to="tpTarget">
     <div class="scrim" @mousedown.self="emit('close')">
       <div class="panel">
         <header class="head">

@@ -407,6 +407,11 @@ pub struct RemindItem {
     pub step_id: Option<String>,
     pub title: String,
     pub remind_at: String,
+    /// 时间轴记录的提醒（本次更新）：todo_id 放的是便签 id，这里再带记录 id 和便签 id
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
 }
 
 /// 提醒时刻归一到「YYYY-MM-DD HH:mm」再比较（生成端格式不一）。
@@ -445,6 +450,8 @@ fn collect_step_reminders(
                         step_id: Some(s.id.clone()),
                         title: s.title.clone(),
                         remind_at: at_n,
+                        note_id: None,
+                        record_id: None,
                     });
                 }
             }
@@ -475,6 +482,8 @@ pub fn due_reminders(conn: &Connection) -> AppResult<Vec<RemindItem>> {
             step_id: None,
             title: t.title.clone(),
             remind_at: norm_minute(&at),
+            note_id: None,
+            record_id: None,
         });
     }
 
@@ -493,6 +502,34 @@ pub fn due_reminders(conn: &Connection) -> AppResult<Vec<RemindItem>> {
             collect_step_reminders(conn, &id, &steps, &now, &mut out);
         }
     }
+    // 时间轴记录的提醒（本次更新）：remind_at 到点的记录也进提醒列表；
+    // todo_id 里放便签 id，record_id/note_id 让前端知道这是条记录、好跳到便签。
+    let mut rec_stmt = conn.prepare(
+        "SELECT r.id, r.note_id, r.remind_at, r.content FROM note_records r
+         WHERE r.remind_at IS NOT NULL
+           AND replace(substr(r.remind_at, 1, 16), 'T', ' ') <= ?1
+           AND NOT EXISTS (SELECT 1 FROM reminder_log lg WHERE lg.todo_id = r.id AND lg.remind_at = r.remind_at)
+           AND EXISTS (SELECT 1 FROM notes n WHERE n.id = r.note_id AND n.deleted_at IS NULL)",
+    )?;
+    let rec_rows = rec_stmt.query_map(params![&now], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for rec in rec_rows {
+        let (record_id, note_id, at, content) = rec?;
+        out.push(RemindItem {
+            todo_id: note_id.clone(),
+            step_id: None,
+            title: content,
+            remind_at: norm_minute(&at),
+            note_id: Some(note_id),
+            record_id: Some(record_id),
+        });
+    }
     Ok(out)
 }
 
@@ -508,6 +545,26 @@ pub fn log_reminder(conn: &Connection, id: &str, remind_at: &str) -> AppResult<(
 /// “再提醒”：这一条记成已处理，把待办上的提醒时间改到新的时刻。
 pub fn snooze_reminder(conn: &Connection, id: &str, next_at: &str) -> AppResult<()> {
     snooze_reminder_for(conn, id, None, next_at)
+}
+
+/// 时间轴记录提醒的“再提醒”：旧的记成已处理，把记录上的提醒时刻挪到新的时刻。
+pub fn snooze_record(conn: &Connection, record_id: &str, next_at: &str) -> AppResult<()> {
+    let remind_at: Option<String> = conn
+        .query_row(
+            "SELECT remind_at FROM note_records WHERE id = ?1",
+            params![record_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(at) = remind_at {
+        log_reminder(conn, record_id, &at)?;
+    }
+    conn.execute(
+        "UPDATE note_records SET remind_at = ?1 WHERE id = ?2",
+        params![next_at, record_id],
+    )?;
+    Ok(())
 }
 
 /// 完整版（本次更新）：step_id 为空是顶层待办；有值则把该子任务的提醒时刻挪到新的时刻。

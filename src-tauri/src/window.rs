@@ -386,26 +386,50 @@ pub fn settle(handle: &AppHandle) -> AppResult<()> {
     };
     let (width, height) = (size.width as f64 / scale, size.height as f64 / scale);
     if !(MIN_WIDTH..=MAX_SANE).contains(&width) || !(MIN_HEIGHT..=MAX_SANE).contains(&height) {
-        // 收起时把窗口的最小宽度放开了；不是收起状态却比最小尺寸还小，就拉回来
-        window.set_size(LogicalSize::new(width.clamp(MIN_WIDTH, MAX_SANE), height.clamp(MIN_HEIGHT, MAX_SANE)))?;
+        // 量到比最小尺寸还小/离谱大的尺寸，直接跳过，别动窗口也别记忆。
+        // 拖动中的 WebView2 会瞬时回出垃圾尺寸——在这里钳到最小宽，整扇窗口就被
+        // 拦腰砍到 360，之后贴边、自动收起全乱套（2026-12 拖动不贴边就是这个）。
+        // 真要恢复坏尺寸：expand() 本身就有最小宽保护，界面把手也会钳，轮不到这里。
         return Ok(());
     }
     let saved = settings::WindowState { x: position.x, y: position.y, width, height, placed: true, collapsed: false };
     handle.state::<Db>().write(|conn| settings::save_window(conn, saved))?;
     // 最小化时 Windows 会把窗口挪到屏幕外 (-32000)，量的位置和大小都是假的；直接不管，
-    // 否则还会把最小化的窗口当成推到了边上，贴的边跟着改掉。
-    if window.is_minimized().unwrap_or(false) {
+    // 否则还会把最小化的窗口当成推到了边上，贴的边跟着改掉。最大化同理（四边 gap 都近 0）。
+    if window.is_minimized().unwrap_or(false) || window.is_maximized().unwrap_or(false) {
         return Ok(());
     }
     // 推到哪条屏幕边缘上，就贴哪条边（用户的用法；原版要先在设置里选边）。
     // 三条边都碰到时，现在设置的边优先，其次取推得最狠的那条。
     let mut target: Option<(DockSide, i32)> = None;
+    // 可见性判定要用屏幕矩形；拿不到就当整屏可见
+    let sc = screen(&window)?.unwrap_or(Screen { origin: (0, 0), size: (1920, 1080), frame: (0, 0) });
+    let scr_left = sc.origin.0;
+    let scr_right = sc.origin.0 + sc.size.0;
+    let scr_top = sc.origin.1;
+    let win_left = position.x;
+    let win_right = position.x + size.width as i32;
+    let win_bottom = position.y + size.height as i32;
     for side in [DockSide::Left, DockSide::Right, DockSide::Top] {
         let Some(gap) = edge_gap(&window, side)? else { continue };
-        // 离边不超过吸附距离才算推到了边上（往回拉开要超过这个距离才不算贴住）。
-        // 原来的判断只挡一个方向（右边 gap >= -24、左/顶 gap <= 24），窗口悬出屏幕很远
-        // （展开改尺寸的瞬间、最大化的 8 像素边框）也会被当成贴边，贴的边就跟着乱换。
-        let pushed_to_edge = gap.abs() <= SNAP_DISTANCE;
+        // 贴边判定（2026-12-09 重写，修“拉到边缘不贴边”）：
+        // 用户是把窗口推进屏幕边缘——光标停在屏幕边上，窗口大半截悬出屏外（gap 是几百分），
+        // 这也算推到了边。0.2.5 改成 |gap|<=24 后这种最自然的推法反而不吸附了。
+        // ①推到位：右=向右推过头或拉进屏不超过吸附距离；左/顶对称。往回拉开超过吸附距离就不算。
+        // ②仍可见：窗口至少还有 24px 落在这块屏幕里，纯悬出屏幕外的瞬态（展开改尺寸的瞬间）不算。
+        // ③最大化跳过（四边 gap 都近 0，会把贴的边乱切——0.2.5 跳边 bug 的另一个源头，见 is_minimized）。
+        let visible = match side {
+            DockSide::Right => win_left <= scr_right - 24,
+            DockSide::Left => win_right >= scr_left + 24,
+            DockSide::Top => win_bottom >= scr_top + 24,
+        };
+        if !visible {
+            continue;
+        }
+        let pushed_to_edge = match side {
+            DockSide::Right => gap >= -SNAP_DISTANCE,
+            DockSide::Left | DockSide::Top => gap <= SNAP_DISTANCE,
+        };
         if !pushed_to_edge {
             continue;
         }

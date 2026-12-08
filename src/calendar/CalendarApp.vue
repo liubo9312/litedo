@@ -17,6 +17,8 @@ import { useCollections } from '../stores/collections'
 import { useUi } from '../stores/ui'
 import { useSettings } from '../stores/settings'
 import TodoEditDialog from '../components/TodoEditDialog.vue'
+import ContextMenu from '../components/ContextMenu.vue'
+import { useTodos } from '../stores/todos'
 import CalTask from './CalTask.vue'
 import MonthGrid from './MonthGrid.vue'
 import WeekView from './WeekView.vue'
@@ -25,6 +27,8 @@ const cal = useCalendar()
 const ui = useUi()
 const settings = useSettings()
 const collections = useCollections()
+// 右键菜单的完成/删除等动作走 todos store（本窗口自己的实例，动作为 api 直改，视图靠事件刷新）
+useTodos()
 
 const opacity = ref(100)
 const pinned = ref(false)
@@ -613,6 +617,7 @@ onUnmounted(() => {
 
 
 <TodoEditDialog v-if="ui.editor" :todo="ui.editor.todo" @close="ui.closeEditor()" @keydown.stop />
+  <ContextMenu />
 </template>
 
 <style scoped>

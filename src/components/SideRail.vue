@@ -13,6 +13,7 @@ import { useNotes } from '../stores/notes'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 import { useTodos } from '../stores/todos'
+import type { Note, NoteGroup } from '../types'
 import Icon from './Icon.vue'
 import NoteCreateDialog from './NoteCreateDialog.vue'
 
@@ -25,7 +26,7 @@ const notes = useNotes()
 const ui = useUi()
 const settings = useSettings()
 // 打开某个清单页签时，待办页签不再保持选中（选中态归清单页签）；便签编辑打开时全部让位
-const onTodos = computed(() => todos.view !== 'trash' && todos.view !== 'list' && !ui.noteId && !ui.groupId)
+const onTodos = computed(() => todos.view !== 'trash' && todos.view !== 'list' && !ui.noteId && !ui.groupId && !ui.library)
 // 固定到侧边的清单（K-03）：点清单编辑按钮左侧的固定按钮，这里就出现同名页签；再点一次取消
 
 // 清单页签和便签页签共用同一套长按拖动排序（K-05 / O-12）：
@@ -199,7 +200,7 @@ function openLibrary() {
 const pinnedLists = computed(() => collections.lists.filter((list) => list.pinned))
 /** 页签消息角标（R-03）：面板收起并保留页签时显示待处理提醒数 */
 const badge = computed(() => {
-  if (!settings.current?.notifyBadge || !dock.collapsed || dock.dockMode !== 'tab') return 0
+  if (!settings.current?.notifyBadge || !dock.collapsed || dock.state.mode !== 'tab') return 0
   return ui.badge
 })
 
@@ -403,6 +404,12 @@ const draggable = computed(() => (dock.collapsed && settings.current?.expandMode
 // 便签页签（L-01/L-02）：侧边栏列出全部未删除便签；＋ 新建普通便签并打开
 const noteTabs = computed(() => notes.notes.filter((n) => n.showSide && !n.archived).slice(0, Math.max(0, limit.value - 3)))
 
+/** 便签所属分组的标识信息（左下角圆点用）：groupId → 分组 */
+function groupOf(note: Note): NoteGroup | null {
+  if (!note.groupId) return null
+  return notes.groups.find((g) => g.id === note.groupId) ?? null
+}
+
 // 分组页签（本次更新）：便签库里“生成到侧边”的分组整块出现，点击直接看组内便签
 const groupTabs = computed(() => notes.groups.filter((g) => g.pinned))
 
@@ -479,15 +486,16 @@ onUnmounted(() => notes.stop())
 <template>
   <nav class="rail" :class="[side, { floating }]" :data-tauri-drag-region="draggable" @click="dock.expand()" @contextmenu.prevent="openWidthMenu($event)" @pointerdown="railPointerdown" @pointerup="railPointerup">
     <span v-if="side !== 'top'" class="resize-handle" :class="side" title="拖动调整页签栏宽度" @pointerdown.prevent="startResize" />
+    <!-- 待办页签左上角的提醒角标（原版位置）：压在第一个页签的左上角、略微悬出；展开后走顶栏铃铛角标 -->
+    <span v-if="badge > 0" class="corner-badge">{{ badge > 99 ? '99+' : badge }}</span>
     <button class="tab category short" :class="{ active: onTodos }" title="待办" :data-tauri-drag-region="draggable" @click="todosClick" @contextmenu.stop.prevent="openTabMenu($event, 'other')">
       待办
-      <span v-if="badge > 0" class="badge">{{ badge > 99 ? '99+' : badge }}</span>
     </button>
     <button
       v-for="(list, index) in lists"
       :key="list.id"
       class="tab category pinned"
-      :class="{ active: !ui.noteId && todos.view === 'list' && todos.listId === list.id }"
+      :class="{ active: !ui.noteId && !ui.library && todos.view === 'list' && todos.listId === list.id }"
       :title="list.name"
       :data-tauri-drag-region="draggable"
       @click.stop="listClick(list)"
@@ -515,6 +523,7 @@ onUnmounted(() => notes.stop())
       @pointercancel="holdEnd"
     >
       <span class="list-name">{{ note.title || '无标题' }}</span>
+      <span v-if="groupOf(note)" class="grp-dot" :title="`分组：${groupOf(note)?.name}`" />
       <span v-if="dragLine === index && holdKind === 'note'" class="drop-line" />
       <span v-if="dragLine === index + 1 && index === noteTabs.length - 1 && holdKind === 'note'" class="drop-line bottom" />
     </button>
@@ -528,9 +537,10 @@ onUnmounted(() => notes.stop())
       @contextmenu.stop.prevent="openTabMenu($event, 'group', group.id)"
     >
       <span class="list-name">{{ group.name }}</span>
+      <span class="grp-tab-ic" title="分组"><Icon name="book" :size="9" /></span>
     </button>
     <div v-if="showManager" class="manager">
-      <button v-if="!settings.current?.libraryHidden" class="tab action library" title="便签库（列出全部便签）" @click.stop="openLibrary" @contextmenu.stop.prevent="openTabMenu($event, 'library')">便签库</button>
+      <button v-if="!settings.current?.libraryHidden" class="tab action library" :class="{ active: ui.library }" title="便签库（列出全部便签）" @click.stop="openLibrary" @contextmenu.stop.prevent="openTabMenu($event, 'library')">便签库</button>
       <button class="tab action add" title="新建便签" @click.stop="createOpen = true"><Icon name="plus" :size="14" :stroke="1.6" /></button>
     </div>
     <div v-if="widthMenu" class="rail-menu" :style="{ left: `${widthMenu.x}px`, top: `${widthMenu.y}px` }">
@@ -620,6 +630,7 @@ onUnmounted(() => notes.stop())
 }
 
 .tab {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -771,6 +782,22 @@ onUnmounted(() => notes.stop())
 }
 
 /* 页签消息角标：右上小圆点数字 */
+/* 待办页签左上角提醒角标（原版：贴边时角标长在“待办”页签的左上角、略微悬出） */
+.corner-badge {
+  position: absolute;
+  top: calc(var(--rail-offset) - 8px);
+  left: 2px;
+  z-index: 6;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--remind, #e05a5a);
+  color: #fff;
+  font-size: 9px;
+  line-height: 1.2;
+  font-weight: 600;
+  pointer-events: none;
+}
+
 .badge {
   position: absolute;
   top: calc(2px * var(--scale));
@@ -867,6 +894,31 @@ onUnmounted(() => notes.stop())
 .note-tab {
   position: relative;
   font-size: calc(11px * var(--scale));
+}
+
+/* 便签属于分组时，页签左下角的小圆点标识（悬停看分组名） */
+.grp-dot {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0.9;
+}
+
+/* 分组页签左下角的分组标识小图标 */
+.grp-tab-ic {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  color: inherit;
+  opacity: 0.85;
+}
+
+.group-tab {
+  overflow: visible;
 }
 
 .note-tab.active {

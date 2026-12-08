@@ -1,23 +1,20 @@
-
-
-function confirmClearRemind() {
-  remindClearConfirm.value = false
-  clearRemind()
-  applyRemind()
-}<script setup lang="ts">
+<script setup lang="ts">
 // 编辑待办弹窗（G-01）：右键“编辑详情”、双击标题、四象限 ＋ 都打开它。
-// 弹层照原版：优先级带说明和勾选；安排日期/提醒用整月日历选日期（提醒含时分和提前快捷）；
-// 重复是选项列表（规则暂只保存展示，生成引擎后续版本）；标签带搜索和“管理标签”入口。
+// 弹层照原版：优先级带说明和勾选；安排日期/提醒用原版风格整页日历弹窗（DateTimePickDialog，
+// 农历/节气/节日 + 区间两次点选 + 提醒含时分步进）；重复是选项列表（自定义可设起止范围）；
+// 标签带搜索和“管理标签”入口。
 // 改动自动保存（底部“已保存 HH:mm:ss”），Ctrl+5 手动保存；底部还显示创建时间。
 // 编辑子任务时：标题变“编辑子任务”，显示“来自：父待办名”，所属清单跟随父待办不可选。
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, messageOf } from '../lib/api'
-import { addDays, monthStart, todayString, weekdayIndex } from '../lib/date'
+import { todayString } from '../lib/date'
 import { isLegalWorkday } from '../lib/holidays'
 import type { Step, Todo } from '../types'
 import { useCollections } from '../stores/collections'
 import { useUi } from '../stores/ui'
+import { usePanelTeleport } from '../lib/panelTeleport'
 import { titleToPlain } from '../lib/titleFormat'
+import DateTimePickDialog from './DateTimePickDialog.vue'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ todo: Todo; parentId?: string | null }>()
@@ -25,6 +22,7 @@ const emit = defineEmits<{ close: [] }>()
 
 const collections = useCollections()
 const ui = useUi()
+const { target: tpTarget, ready: tpReady } = usePanelTeleport()
 
 const todo = ref<Todo>(JSON.parse(JSON.stringify(props.todo)))
 // E-10：标题带格式时，编辑框里显示纯文本；没动过文字就保留原格式
@@ -33,13 +31,20 @@ todo.value.title = titleToPlain(todo.value.title)
 const savedAt = ref('')
 const saving = ref(false)
 const newStep = ref('')
-const popup = ref<'priority' | 'due' | 'remind' | 'repeat' | 'tags' | null>(null)
+const popup = ref<'priority' | 'list' | 'repeat' | 'tags' | null>(null)
 const popStyle = ref<Record<string, string>>({})
 
 /** 编辑的是子任务（存在父待办的 steps_json 里）：保存走父待办，所属清单跟随父待办 */
 const isStep = computed(() => !!props.parentId)
 const parentName = ref('')
 
+const dueEndDate = computed({
+  get: () => todo.value.dueEndDate ?? '',
+  set: (value: string) => {
+    todo.value.dueEndDate = value || null
+    queueSave()
+  },
+})
 const dueDate = computed({
   get: () => todo.value.dueDate ?? '',
   set: (value: string) => {
@@ -47,34 +52,6 @@ const dueDate = computed({
     queueSave()
   },
 })
-
-const remindDate = ref(todo.value.remindAt?.slice(0, 10) ?? '')
-const remindClearConfirm = ref(false)
-const remindTime = ref(todo.value.remindAt?.slice(11, 16) ?? '')
-const remindWithTime = ref(!!todo.value.remindAt?.slice(11, 16))
-// 时间选择器（本次更新）：时/分下拉，替代手填
-const remindHour = computed({
-  get: () => (remindTime.value.slice(0, 2) || '09'),
-  set: (v: string) => {
-    remindTime.value = v + ':' + (remindTime.value.slice(3, 5) || '00')
-  },
-})
-const remindMinute = computed({
-  get: () => (remindTime.value.slice(3, 5) || '00'),
-  set: (v: string) => {
-    remindTime.value = (remindTime.value.slice(0, 2) || '09') + ':' + v
-  },
-})
-watch(remindWithTime, (v) => {
-  // 默认时分以当前时间为准（本次更新）
-  if (v && !remindTime.value) {
-    const n = new Date()
-    const pad = (x: number) => String(x).padStart(2, '0')
-    remindTime.value = pad(n.getHours()) + ':' + pad(n.getMinutes())
-  }
-})
-const HOUR_OPTIONS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'))
-const MINUTE_OPTIONS = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'))
 
 const repeatRule = ref(todo.value.repeatRule ?? '')
 const REPEAT_OPTIONS: ReadonlyArray<{ value: string; label: string; hint: string; soon?: boolean }> = [
@@ -103,52 +80,66 @@ const PRIORITY_SHORT: Record<number, string> = { 1: '高', 2: '中', 3: '低', 0
 
 const listName = computed(() => collections.lists.find((l) => l.id === todo.value.listId)?.name ?? '无')
 
-/** 日期弹层的月历（照原版：月份标题 + ‹ › + 一~日 表头 + 日期格） */
-const calMonth = ref(todayString().slice(0, 8) + '01')
-const WEEK_HEADERS = ['一', '二', '三', '四', '五', '六', '日']
-const calDays = computed(() => {
-  const first = monthStart(calMonth.value)
-  const lead = weekdayIndex(first)
-  const daysIn = new Date(Number(first.slice(0, 4)), Number(first.slice(5, 7)), 0).getDate()
-  const cells: (string | null)[] = Array(lead).fill(null)
-  for (let d = 1; d <= daysIn; d++) cells.push(`${first.slice(0, 8)}${String(d).padStart(2, '0')}`)
-  while (cells.length % 7 !== 0) cells.push(null)
-  return cells
-})
-const calMonthLabel = computed(() => `${Number(calMonth.value.slice(0, 4))}年${Number(calMonth.value.slice(5, 7))}月`)
+/** 卡片上显示的安排日期（区间显示 起止） */
+const dueLabel = computed(() => (dueEndDate.value && dueEndDate.value !== dueDate.value ? `${dueDate.value.slice(5)}~${dueEndDate.value.slice(5)}` : dueDate.value))
 
-function calShift(months: number) {
-  calMonth.value = addMonthsStr(calMonth.value, months)
+// ---------- 原版风格日期/时间弹窗（DateTimePickDialog）----------
+const dueDlgOpen = ref(false)
+const remindDlgOpen = ref(false)
+// 自定义重复的起止日期选择（'' 关闭 / 'start' / 'end'）
+const customDateDlg = ref<'' | 'start' | 'end'>('')
+
+function onCustomDateConfirm(payload: { date: string | null }) {
+  if (customDateDlg.value === 'start' && payload.date) customDraft.value.start = payload.date
+  if (customDateDlg.value === 'end' && payload.date) customDraft.value.end = payload.date
+  customDateDlg.value = ''
 }
 
-function addMonthsStr(day: string, months: number): string {
-  const d = new Date(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1 + months, 1)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`
+function onDueConfirm(payload: { date: string | null; endDate: string | null }) {
+  todo.value.dueDate = payload.date
+  todo.value.dueEndDate = payload.endDate
+  queueSave()
 }
 
-function calPick(day: string) {
-  if (popup.value === 'due') dueDate.value = day
-  else remindDate.value = day
+function onDueClear() {
+  todo.value.dueDate = null
+  todo.value.dueEndDate = null
+  queueSave()
 }
 
-function quickToday() {
-  if (popup.value === 'due') dueDate.value = todayString()
-  else remindDate.value = todayString()
+function onRemindConfirm(payload: { date: string | null; time: string | null }) {
+  todo.value.remindAt = payload.date && payload.time ? `${payload.date} ${payload.time}` : payload.date ? `${payload.date} 09:00` : null
+  queueSave()
 }
 
-function quickAdvance(days: number) {
-  remindDate.value = addDays(todayString(), days)
+function onRemindClear() {
+  todo.value.remindAt = null
+  queueSave()
 }
 
 function tagOn(tagId: string): boolean {
   return todo.value.tags.some((t) => t.id === tagId)
 }
 
+const listSearch = ref('')
+const listsFiltered = computed(() => {
+  const q = listSearch.value.trim()
+  return q ? collections.lists.filter((l) => l.name.includes(q)) : collections.lists
+})
+
 const tagsFiltered = computed(() => {
   const q = tagSearch.value.trim()
   return q ? collections.tags.filter((t) => t.name.includes(q)) : collections.tags
 })
+
+async function addTag() {
+  const name = tagSearch.value.trim()
+  if (!name) return
+  const tag = await api.tags.create(name)
+  tagSearch.value = ''
+  await collections.load()
+  toggleTag(tag.id)
+}
 
 function toggleTag(tagId: string) {
   const ids = todo.value.tags.map((t) => t.id)
@@ -163,34 +154,6 @@ function openManager() {
 }
 
 // ---------- 保存 ----------
-
-function applyRemind() {
-  if (remindDate.value && remindTime.value) {
-    todo.value.remindAt = `${remindDate.value} ${remindTime.value}`
-  } else if (remindDate.value) {
-    todo.value.remindAt = `${remindDate.value} 09:00`
-    remindTime.value = '09:00'
-  } else {
-    todo.value.remindAt = null
-  }
-  queueSave()
-  popup.value = null
-}
-
-function clearRemind() {
-  remindDate.value = ''
-  remindTime.value = ''
-  remindWithTime.value = false
-  todo.value.remindAt = null
-  queueSave()
-  popup.value = null
-}
-
-function clearDue() {
-  todo.value.dueDate = null
-  queueSave()
-  popup.value = null
-}
 
 async function saveNow() {
   window.clearTimeout(saveTimer)
@@ -209,6 +172,7 @@ async function saveNow() {
       notes: todo.value.notes,
       steps: todo.value.steps,
       dueDate: todo.value.dueDate,
+      dueEndDate: todo.value.dueEndDate,
       remindAt: todo.value.remindAt,
       repeatRule: todo.value.repeatRule,
       priority: todo.value.priority,
@@ -330,18 +294,35 @@ function toggleStep(step: Step) {
 // ---------- 卡片动作 ----------
 
 /** 弹层统一入口：fixed 定位锚在卡片上方，不会被滚动容器裁掉 */
-function openPop(name: 'priority' | 'due' | 'remind' | 'repeat' | 'tags', event: MouseEvent) {
+function openPop(name: 'priority' | 'repeat' | 'tags', event: MouseEvent) {
   if (popup.value === name) {
     popup.value = null
     return
   }
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const width = name === 'priority' ? 190 : 280
-  // 水平居中在整个编辑弹窗上（与原版一致），两端不超出窗口
+  // 水平居中在整个编辑弹窗上（与原版一致）；夹在面板范围内（弹层挂在面板里，不能超出面板被裁掉）
   const dlg = (event.currentTarget as HTMLElement).closest('.dialog')
-  const cx = dlg ? dlg.getBoundingClientRect().left + dlg.getBoundingClientRect().width / 2 : rect.left + rect.width / 2
-  const left = Math.max(8, Math.min(cx - width / 2, window.innerWidth - width - 8))
-  popStyle.value = { left: `${left}px`, bottom: `${window.innerHeight - rect.top + 6}px`, width: `${width}px` }
+  const dlgRect = dlg ? dlg.getBoundingClientRect() : null
+  const panel = document.querySelector('.panel')
+  const panelRect = panel ? panel.getBoundingClientRect() : null
+  const cx = dlgRect ? dlgRect.left + dlgRect.width / 2 : rect.left + rect.width / 2
+  const minLeft = panelRect ? panelRect.left + 8 : 8
+  const maxLeft = panelRect ? panelRect.right - width - 8 : window.innerWidth - width - 8
+  const left = Math.max(minLeft, Math.min(cx - width / 2, maxLeft))
+  const baseLeft = left - (panelRect ? panelRect.left : 0)
+  const panelH = panelRect ? panelRect.height : window.innerHeight
+  const panelTop = panelRect ? panelRect.top : 0
+  // 优先向上展开（卡片上方空间够时）；不够则向下，都不超出面板
+  const popH = 260
+  const above = rect.top - panelTop
+  const style: Record<string, string> = { left: `${baseLeft}px`, width: `${width}px` }
+  if (above >= popH + 8) {
+    style.bottom = `${panelH - (rect.top - panelTop) + 6}px`
+  } else {
+    style.top = `${Math.min(rect.bottom - panelTop + 6, Math.max(panelH - popH - 8, 8))}px`
+  }
+  popStyle.value = style
   popup.value = name
 }
 
@@ -481,7 +462,7 @@ function confirmCustom() {
 
 <template>
   <!-- 挂进面板：弹窗只在面板范围内，不压页签栏（见 App.vue 的 #litedo-panel） -->
-  <Teleport to="#litedo-panel">
+  <Teleport v-if="tpReady" :to="tpTarget">
   <div class="scrim" @mousedown.self="ui.closeEditor()">
     <div class="dialog">
       <header class="head">
@@ -549,69 +530,13 @@ function confirmCustom() {
           <!-- 安排日期 -->
           <div class="card">
             <p class="card-label"><Icon name="calendar" :size="12" />安排日期</p>
-            <button class="card-value" @click="openPop('due', $event)">{{ todo.dueDate ? dueDate : '待安排' }}</button>
-            <div v-if="popup === 'due'" class="pop up wide" :style="popStyle">
-              <div class="cal">
-                <div class="cal-head">
-                  <button class="cal-nav" @click="calShift(-1)"><Icon name="chevron-left" :size="12" /></button>
-                  <span class="cal-month">{{ calMonthLabel }}</span>
-                  <button class="cal-nav" @click="calShift(1)"><Icon name="chevron-right" :size="12" /></button>
-                </div>
-                <div class="cal-week">
-                  <span v-for="w in WEEK_HEADERS" :key="w">{{ w }}</span>
-                </div>
-                <div class="cal-days">
-                  <button v-for="(day, i) in calDays" :key="i" class="cal-day" :class="{ picked: day && day === calSelected, out: !day }" :disabled="!day" @click="calPick(day!)">
-                    <template v-if="day">{{ Number(day.slice(8, 10)) }}</template>
-                  </button>
-                </div>
-                <button class="back-today" @click="quickToday">归到今天</button>
-              </div>
-              <button class="pop-item clear" @click="clearDue">清除安排</button>
-            </div>
+            <button class="card-value" @click="dueDlgOpen = true">{{ todo.dueDate ? dueLabel : '待安排' }}</button>
           </div>
 
           <!-- 提醒 -->
           <div class="card">
             <p class="card-label"><Icon name="bell" :size="12" />提醒</p>
-            <button class="card-value" @click="openPop('remind', $event)">{{ todo.remindAt ? todo.remindAt.slice(11, 16) : '未设置' }}</button>
-            <div v-if="popup === 'remind'" class="pop up wide" :style="popStyle">
-              <div class="cal">
-                <div class="cal-head">
-                  <button class="cal-nav" @click="calShift(-1)"><Icon name="chevron-left" :size="12" /></button>
-                  <span class="cal-month">{{ calMonthLabel }}</span>
-                  <button class="cal-nav" @click="calShift(1)"><Icon name="chevron-right" :size="12" /></button>
-                </div>
-                <div class="cal-week">
-                  <span v-for="w in WEEK_HEADERS" :key="w">{{ w }}</span>
-                </div>
-                <div class="cal-days">
-                  <button v-for="(day, i) in calDays" :key="i" class="cal-day" :class="{ picked: day && day === remindDate, out: !day }" :disabled="!day" @click="remindDate = day!">
-                    <template v-if="day">{{ Number(day.slice(8, 10)) }}</template>
-                  </button>
-                </div>
-              </div>
-              <div class="remind-quick">
-                <button class="quick" @click="quickToday">当天</button>
-                <button class="quick" @click="quickAdvance(1)">提前1天</button>
-                <button class="quick" @click="quickAdvance(2)">提前2天</button>
-                <button v-if="!remindClearConfirm" class="quick" @click="remindClearConfirm = true">清除</button>
-                <button v-else class="quick confirm-clear" @click="confirmClearRemind">确认清除提醒</button>
-              </div>
-              <div class="remind-row">
-                <label class="remind-check"><input v-model="remindWithTime" type="checkbox" />选择时分</label>
-                <div v-if="remindWithTime" class="time-pick">
-                  <select v-model="remindHour" class="time-select" aria-label="时">
-                    <option v-for="h in HOUR_OPTIONS" :key="h" :value="h">{{ h }}</option>
-                  </select>
-                  <span class="time-colon">:</span>
-                  <select v-model="remindMinute" class="time-select" aria-label="分">
-                    <option v-for="m in MINUTE_OPTIONS" :key="m" :value="m">{{ m }}</option>
-                  </select>
-                </div>
-              </div>
-              <button class="big-btn" @click="applyRemind">设置提醒</button>
-            </div>
+            <button class="card-value" @click="remindDlgOpen = true">{{ todo.remindAt ? todo.remindAt.slice(11, 16) : '未设置' }}</button>
           </div>
 
           <!-- 重复 -->
@@ -661,13 +586,13 @@ function confirmCustom() {
                 </div>
                 <div class="custom-line">
                   <span class="custom-label">起止</span>
-                  <input v-model="customDraft.start" type="date" class="custom-date" />
-                  <input v-model="customDraft.end" type="date" class="custom-date" />
+                  <button class="custom-date" @click="customDateDlg = 'start'">{{ customDraft.start || '开始日期' }}</button>
+                  <button class="custom-date" @click="customDateDlg = 'end'">{{ customDraft.end || '结束日期' }}</button>
                 </div>
                 <label class="custom-check"><input v-model="customDraft.skipRest" type="checkbox" />跳过法定休息日</label>
                 <div v-if="customPreview().length" class="custom-preview">接下来：{{ customPreview().join('、') }}</div>
                 <div class="pop-foot">
-                  <button class="btn" @click="customOpen = false; repeatRule = todo.value.repeatRule ?? ''">取消</button>
+                  <button class="btn" @click="customOpen = false; repeatRule = todo.repeatRule ?? ''">取消</button>
                   <button class="btn primary" @click="confirmCustom">确定</button>
                 </div>
               </div>
@@ -682,22 +607,26 @@ function confirmCustom() {
           <!-- 标签 -->
           <div class="card wide">
             <p class="card-label"><Icon name="hanger" :size="12" />标签</p>
-            <button class="card-value" @click="openPop('tags', $event)">
+            <button class="card-value" :class="{ 'as-text': todo.tags.length }" @click="openPop('tags', $event)">
               <template v-if="todo.tags.length">
-                <span v-for="tag in todo.tags" :key="tag.id" class="tag" :style="{ borderColor: tag.color, color: tag.color }">{{ tag.name }}</span>
+                <span v-for="(tag, i) in todo.tags" :key="tag.id" class="tag-chip">{{ tag.name }}<template v-if="i < todo.tags.length - 1"> · </template></span>
               </template>
               <template v-else>未设置</template>
             </button>
-            <div v-if="popup === 'tags'" class="pop up wide" :style="popStyle">
+            <!-- 标签选择：原版方式，直接在卡片下方展开（不是弹层） -->
+            <div v-if="popup === 'tags'" class="card-inline">
               <div class="tag-search">
-                <input v-model="tagSearch" placeholder="搜索或选择标签" />
-                <button class="add-mini" :disabled="!tagSearch.trim()" @click="void ui.perform(() => api.tags.create(tagSearch.trim()))">添加</button>
+                <input v-model="tagSearch" placeholder="搜索或新建标签" />
+                <button class="add-mini" :disabled="!tagSearch.trim()" @click="addTag">添加</button>
               </div>
-              <p v-if="!collections.tags.length" class="pop-empty">还没有标签，可在上方添加</p>
-              <button v-for="tag in tagsFiltered" :key="tag.id" class="pop-item" @click="toggleTag(tag.id)">
-                <span class="choice-dot" :class="{ on: tagOn(tag.id) }"><Icon v-if="tagOn(tag.id)" name="check" :size="11" /></span>
-                <span class="tag" :style="{ borderColor: tag.color, color: tag.color }">{{ tag.name }}</span>
-              </button>
+              <div class="tag-pop-list">
+                <button v-for="tag in tagsFiltered" :key="tag.id" class="pop-item" @click="toggleTag(tag.id)">
+                  <span class="tag-dot" :style="{ background: tag.color }" />
+                  <span class="tag-name">{{ tag.name }}</span>
+                  <span class="choice-dot" :class="{ on: tagOn(tag.id) }"><Icon v-if="tagOn(tag.id)" name="check" :size="11" /></span>
+                </button>
+                <p v-if="!tagsFiltered.length" class="pop-empty">还没有标签，可在上方添加</p>
+              </div>
               <button class="manage-link" @click="openManager">管理标签</button>
             </div>
           </div>
@@ -706,9 +635,23 @@ function confirmCustom() {
           <div class="card wide">
             <p class="card-label"><Icon name="book" :size="12" />所属清单<template v-if="isStep">（跟随父待办）</template></p>
             <button class="card-value" :disabled="isStep" @click="!isStep && (popup = popup === 'list' ? null : 'list')">{{ isStep ? '无' : listName }}</button>
-            <div v-if="popup === 'list' && !isStep" class="pop up">
-              <button class="pop-item" @click="setList(null)">无清单</button>
-              <button v-for="list in collections.lists" :key="list.id" class="pop-item" @click="setList(list.id)">{{ list.name }}</button>
+            <!-- 所属清单：原版方式，直接在卡片下方展开（不是弹层） -->
+            <div v-if="popup === 'list' && !isStep" class="card-inline">
+              <div class="tag-search">
+                <input v-model="listSearch" placeholder="搜索清单" />
+              </div>
+              <div class="tag-pop-list">
+                <button class="pop-item" @click="setList(null)">
+                  <span class="tag-dot" style="background: transparent" />
+                  <span class="tag-name">无清单</span>
+                  <span class="choice-dot" :class="{ on: !todo.listId }"><Icon v-if="!todo.listId" name="check" :size="11" /></span>
+                </button>
+                <button v-for="l in listsFiltered" :key="l.id" class="pop-item" @click="setList(l.id)">
+                  <span class="tag-dot" :style="{ background: l.color }" />
+                  <span class="tag-name">{{ l.name }}</span>
+                  <span class="choice-dot" :class="{ on: todo.listId === l.id }"><Icon v-if="todo.listId === l.id" name="check" :size="11" /></span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -722,6 +665,38 @@ function confirmCustom() {
       </footer>
     </div>
   </div>
+
+  <!-- 原版风格日期/时间选择弹窗（本次更新） -->
+  <DateTimePickDialog
+    v-if="dueDlgOpen"
+    mode="date"
+    range
+    title="安排日期"
+    :initial-date="todo.dueDate"
+    :initial-end-date="todo.dueEndDate"
+    @confirm="onDueConfirm"
+    @clear="onDueClear"
+    @close="dueDlgOpen = false"
+  />
+  <DateTimePickDialog
+    v-if="remindDlgOpen"
+    mode="datetime"
+    title="设置提醒"
+    :initial-date="todo.remindAt?.slice(0, 10) ?? ''"
+    :initial-time="todo.remindAt?.slice(11, 16) ?? ''"
+    @confirm="onRemindConfirm"
+    @clear="onRemindClear"
+    @close="remindDlgOpen = false"
+  />
+  <DateTimePickDialog
+    v-if="customDateDlg"
+    :key="customDateDlg"
+    mode="date"
+    :title="customDateDlg === 'start' ? '选择开始日期' : '选择结束日期'"
+    :initial-date="customDateDlg === 'start' ? customDraft.start : customDraft.end"
+    @confirm="onCustomDateConfirm"
+    @close="customDateDlg = ''"
+  />
   </Teleport>
 </template>
 
@@ -988,7 +963,7 @@ function confirmCustom() {
 
 /* 弹层（原版样式：出现在卡片上方，选中行高亮 + 勾选） */
 .pop {
-  position: fixed;
+  position: absolute;
   z-index: 30;
   min-width: calc(190px * var(--scale));
   padding: calc(4px * var(--scale));
@@ -1102,6 +1077,10 @@ function confirmCustom() {
 .custom-date {
   flex: 1;
   min-width: 0;
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .custom-week {
@@ -1238,6 +1217,17 @@ function confirmCustom() {
   cursor: default;
 }
 
+.due-range-hint {
+  margin: 4px 0;
+  color: var(--accent-strong);
+  font-size: 10.5px;
+}
+
+.cal-day.inrange {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-strong);
+}
+
 .back-today {
   width: 100%;
   min-height: calc(24px * var(--scale));
@@ -1251,6 +1241,99 @@ function confirmCustom() {
 .back-today:hover {
   background: var(--hover);
   color: var(--text-1);
+}
+
+.card-inline {
+  margin-top: 6px;
+  padding: calc(7px * var(--scale)) calc(9px * var(--scale));
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: calc(9px * var(--scale));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-panel));
+}
+
+.card-inline .tag-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.card-inline .tag-search input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--input-border);
+  border-radius: calc(7px * var(--scale));
+  background: var(--surface-input);
+  color: var(--text-1);
+  font-size: calc(12px * var(--scale));
+}
+
+.card-inline .add-mini {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: calc(7px * var(--scale));
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11.5px;
+}
+
+.card-inline .add-mini:disabled {
+  opacity: 0.5;
+}
+
+.card-inline .manage-link {
+  margin-top: 6px;
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  text-decoration: underline;
+}
+
+.card-inline .pop-empty {
+  margin: 6px 0;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.card-value.as-text {
+  color: var(--text-1);
+  font-weight: 400;
+  letter-spacing: 0.5px;
+}
+
+/* 每个标签+分隔符整体折行，分隔符不会单独掉到下一行 */
+.card-value .tag-chip {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.tag-pop-list {
+  max-height: 240px;
+  margin-top: 2px;
+  overflow-y: auto;
+}
+
+.pop-item .tag-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+}
+
+.pop-item .tag-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.pop-item .choice-dot {
+  flex: none;
 }
 
 .clear {

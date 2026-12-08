@@ -146,7 +146,13 @@ pub fn reminders_due(db: State<'_, Db>) -> AppResult<Vec<todos::RemindItem>> {
 
 /// 忽略一条提醒。
 #[tauri::command]
-pub fn reminder_dismiss(id: String, remind_at: String, step_id: Option<String>, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+pub fn reminder_dismiss(id: String, remind_at: String, step_id: Option<String>, record_id: Option<String>, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+    // 时间轴记录的提醒（本次更新）：记成已处理就不再回到列表
+    if let Some(rid) = record_id {
+        db.write(|conn| todos::log_reminder(conn, &rid, &remind_at))?;
+        todos_changed(&app);
+        return Ok(());
+    }
     // 子任务提醒的日志键带 step_id，避免和顶层提醒互相覆盖
     let key = match &step_id {
         Some(sid) => format!("{}::{}", id, sid),
@@ -159,7 +165,13 @@ pub fn reminder_dismiss(id: String, remind_at: String, step_id: Option<String>, 
 
 /// “再提醒”：把待办的提醒时间挪到新的时刻。
 #[tauri::command]
-pub fn reminder_snooze(id: String, next_at: String, step_id: Option<String>, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+pub fn reminder_snooze(id: String, next_at: String, step_id: Option<String>, record_id: Option<String>, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+    // 时间轴记录的提醒（本次更新）：挪记录上的提醒时刻
+    if let Some(rid) = record_id {
+        db.write(|conn| todos::snooze_record(conn, &rid, &next_at))?;
+        todos_changed(&app);
+        return Ok(());
+    }
     db.write(|conn| todos::snooze_reminder_for(conn, &id, step_id.as_deref(), &next_at))?;
     todos_changed(&app);
     Ok(())
@@ -516,8 +528,59 @@ pub fn notes_purge(id: String, app: AppHandle, db: State<'_, Db>) -> AppResult<(
 }
 
 #[tauri::command]
-pub fn notes_records(noteId: String, db: State<'_, Db>) -> AppResult<Vec<crate::notes::NoteRecord>> {
-    db.read(|conn| crate::notes::list_records(conn, &noteId))
+pub fn notes_records(noteId: String, archived: Option<bool>, db: State<'_, Db>) -> AppResult<Vec<crate::notes::NoteRecord>> {
+    let archived = archived.unwrap_or(false);
+    db.read(|conn| crate::notes::list_records(conn, &noteId, archived))
+}
+
+/// 归档/恢复一条时间轴记录（本次更新）。
+#[tauri::command]
+pub fn notes_set_record_archived(noteId: String, recordId: String, archived: bool, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+    db.write(|conn| crate::notes::set_record_archived(conn, &noteId, &recordId, archived))?;
+    let _ = app.emit(crate::TODOS_CHANGED, ());
+    Ok(())
+}
+
+/// 时间轴记录的关联（本次更新）：一条便签下全部记录的关联（带目标标题）。
+#[tauri::command]
+pub fn notes_record_links(noteId: String, db: State<'_, Db>) -> AppResult<Vec<crate::notes::RecordLink>> {
+    db.read(|conn| crate::notes::record_links_for_note(conn, &noteId))
+}
+
+/// 覆盖式保存一条记录的关联。
+#[tauri::command]
+pub fn notes_record_links_set(
+    recordId: String,
+    links: Vec<crate::notes::RecordLinkInput>,
+    app: AppHandle,
+    db: State<'_, Db>,
+) -> AppResult<()> {
+    db.write(|conn| crate::notes::record_links_set(conn, &recordId, &links))?;
+    let _ = app.emit(crate::TODOS_CHANGED, ());
+    Ok(())
+}
+
+/// 时间轴自动归档规则（本次更新）：读取，没有就给默认值。
+#[tauri::command]
+pub fn timeline_rule_get(noteId: String, db: State<'_, Db>) -> AppResult<crate::notes::ArchiveRule> {
+    db.read(|conn| crate::notes::archive_rule_get(conn, &noteId))
+}
+
+/// 时间轴自动归档规则：保存。
+#[tauri::command]
+pub fn timeline_rule_save(rule: crate::notes::ArchiveRule, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+    let total = db.write(|conn| {
+        crate::notes::archive_rule_save(conn, &rule)?;
+        crate::notes::archive_run_note(conn, &rule)
+    })?;
+    let _ = total;
+    let _ = app.emit(crate::TODOS_CHANGED, ());
+    Ok(())
+}
+
+/// 后台巡检入口：把到点该跑的自动归档规则都跑一遍（定时线程 + 启动补做共用）。
+pub fn timeline_archive_tick(db: &State<'_, Db>) -> AppResult<(usize, usize)> {
+    db.write(|conn| crate::notes::archive_tick(conn))
 }
 
 #[tauri::command]

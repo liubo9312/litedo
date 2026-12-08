@@ -8,7 +8,7 @@
 // “完全隐藏”时窗口整个藏起来，屏幕边缘留一条感应条（SentinelApp.vue）。
 // 开着自动收起、并且面板贴在所选的屏幕边缘上时，鼠标离开并且没有正在输入或弹窗，就收起。
 
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { currentMonitor, cursorPosition, getCurrentWindow, LogicalSize, PhysicalPosition } from '@tauri-apps/api/window'
 import { api, messageOf } from './lib/api'
@@ -58,6 +58,7 @@ const overdueAsk = ref(false)
 let askTimer: number | undefined
 let clock: number | undefined
 let collapseTimer: number | undefined
+let unlistenMove: UnlistenFn | undefined
 const unlisteners: UnlistenFn[] = []
 
 /** 没有正在处理的输入或弹窗，才可以自动收起 */
@@ -93,7 +94,8 @@ async function cursorHuggingBorder(): Promise<boolean> {
 }
 
 /** 光标是否还在窗口里面。点按让鼠标下面的元素被替换掉时，页面会补一个 relatedTarget
- *  为空的 mouseout，看着像离开了窗口，其实光标没动——收起前先核实位置。 */
+ *  为空的 mouseout，看着像离开了窗口，其实光标没动——收起前先核实位置。
+ *  量不到位置时按"还在窗口里"处理：自动收起宁可少收，不能误收。 */
 async function cursorInsideWindow(): Promise<boolean> {
   try {
     const cur = await cursorPosition()
@@ -105,16 +107,35 @@ async function cursorInsideWindow(): Promise<boolean> {
       cur.y >= pos.y && cur.y <= pos.y + size.height
     )
   } catch {
-    return false
+    return true
   }
 }
 
+function onPointerDownState() {
+  pointerDownAt = Date.now()
+}
+
+function onPointerUpState() {
+  pointerDownAt = 0
+}
+
+// 鼠标按键按着（用户在拖窗口/拖宽度）时绝不自动收起：原生拖动的模态循环里，
+// WebView2 会补 relatedTarget 为空的 mouseout，而且这时窗口位置查询是滞后的，
+// “核实光标位置”会量出光标在窗外，收起就被误触发了（2026-12 拖到边缘不贴边的根因）。
+let pointerDownAt = 0
+
 function onMouseOut(event: MouseEvent) {
   if (event.relatedTarget || collapseTimer) return
+  if (event.buttons !== 0 || pointerDownAt) return
   if (!settings.current?.autoCollapse || !dock.docked || dock.collapsed) return
   if (Date.now() - lastResizeAt < 1200) return
   collapseTimer = window.setTimeout(async () => {
     collapseTimer = undefined
+    if (pointerDownAt) return // event.buttons 是派发时的旧值，实时状态以 pointer 跟踪为准
+    if (Date.now() - lastResizeAt < 1200) return
+    // 连续两次采样都在窗外才收：窗口刚被挪动时，一次采样可能拿错位置
+    if (await cursorInsideWindow()) return
+    await new Promise((r) => setTimeout(r, 150))
     if (Date.now() - lastResizeAt < 1200) return
     if (await cursorInsideWindow()) return
     if (await cursorHuggingBorder()) return
@@ -204,6 +225,10 @@ async function startWinResize(event: PointerEvent) {
 
 onMounted(async () => {
   window.addEventListener('keydown', onAppKeydown)
+  window.addEventListener('pointerdown', onPointerDownState, true)
+  window.addEventListener('pointerup', onPointerUpState, true)
+  window.addEventListener('pointercancel', onPointerUpState, true)
+  window.addEventListener('blur', onPointerUpState, true)
   try {
     await Promise.all([settings.load(), collections.load(), dock.load()])
   settingsLoaded.value = true
@@ -225,8 +250,11 @@ onMounted(async () => {
   void api.data.consumeRecoveryNotice().then((message) => {
     if (message) ui.notify(message)
   })
-  // 日历窗口里改了待办，这里跟着刷新
-  unlisteners.push(await listen('todos-changed', () => todos.load()))
+  // 日历窗口里改了待办，这里跟着刷新；标签/清单有增删改也同步（编辑弹窗的选择列表实时更新）
+  unlisteners.push(await listen('todos-changed', () => {
+    todos.load()
+    void collections.load()
+  }))
   // 全局快捷键"打开快速添加"（S 组）：面板已显示，把光标放进输入框
   unlisteners.push(
     await listen('focus-quick-add', () => {
@@ -236,7 +264,8 @@ onMounted(async () => {
   )
   document.addEventListener('mouseout', onMouseOut)
   document.addEventListener('pointermove', onPointerMove)
-  // 拖动缩放期间窗口尺寸连续变化：记住最近一次缩放时间，期间不自动收起
+  // 拖动缩放期间窗口尺寸连续变化：记住最近一次缩放时间，期间不自动收起。
+  // 窗口被挪动（贴边/展开的 set_position）同样会挤掉光标下的元素制造假 mouseout，一并抑制。
   void getCurrentWindow().onResized(() => {
     lastResizeAt = Date.now()
     if (collapseTimer) {
@@ -244,6 +273,13 @@ onMounted(async () => {
       collapseTimer = undefined
     }
   }).then((fn) => (unlistenResize = fn))
+  void getCurrentWindow().onMoved(() => {
+    lastResizeAt = Date.now()
+    if (collapseTimer) {
+      window.clearTimeout(collapseTimer)
+      collapseTimer = undefined
+    }
+  }).then((fn) => (unlistenMove = fn))
   // 休眠/恢复后 30 秒定时器可能刚错过跨日，回来时立刻对一次表（本次更新修复项）
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return
@@ -300,6 +336,11 @@ function onReminderDone() {
 }
 
 onUnmounted(() => {
+  window.removeEventListener('pointerdown', onPointerDownState, true)
+  window.removeEventListener('pointerup', onPointerUpState, true)
+  window.removeEventListener('pointercancel', onPointerUpState, true)
+  window.removeEventListener('blur', onPointerUpState, true)
+
   window.removeEventListener('keydown', onAppKeydown)
   window.clearInterval(clock)
   window.clearTimeout(collapseTimer)
@@ -309,6 +350,7 @@ onUnmounted(() => {
   document.removeEventListener('mouseout', onMouseOut)
   document.removeEventListener('pointermove', onPointerMove)
   unlistenResize?.()
+  unlistenMove?.()
 })
 
 // 到点提醒的轮询（R-03）：每分钟问一次；系统通知开着且不在勿扰时段就发一条；
@@ -332,6 +374,21 @@ function inDnd(now: Date, start: string, end: string): boolean {
 const reminderTodo = ref<RemindItem | null>(null)
 const reminderAckAt = new Map<string, number>()
 
+// 贴边收起时，提醒弹层直接默认关闭（用户要求：新消息提醒不影响贴边收起）；
+// 不记 30 分钟免打扰——用户自己展开后，下一轮巡检（≤60s）会重新弹出来供处理
+watch(() => dock.collapsed, (collapsed) => {
+  if (collapsed && reminderTodo.value) reminderTodo.value = null
+})
+
+// 贴住边缘就收起（原版语义：把面板推进边缘=贴边=收进边缘，点页签展开）。
+// 之前只在“鼠标离开”时收起——推边缘时鼠标一直停在面板上，收起永远不触发，
+// 用户看到的就是“贴了一下还是整个摊开”。autoCollapse 关闭时保持摊开不收。
+watch(() => dock.docked, (docked) => {
+  if (docked && settings.current?.autoCollapse && !dock.collapsed) {
+    void dock.collapse()
+  }
+})
+
 function settleReminder(item: RemindItem) {
   reminderTodo.value = null
   reminderAckAt.set(item.todoId + '|' + (item.stepId ?? '') + '|' + item.remindAt, Date.now())
@@ -346,13 +403,17 @@ async function reminderTick() {
       const first = [...due].sort((a, b) => a.remindAt.localeCompare(b.remindAt))[0]
       const key = first.todoId + '|' + (first.stepId ?? '') + '|' + first.remindAt
       if (!reminderTodo.value && Date.now() - (reminderAckAt.get(key) ?? 0) > 30 * 60_000) {
-        // 收起状态先展开面板再弹（本次更新）：弹窗挤在页签条里会显示异常
+        // 收起状态不再展开面板（本次更新）：贴边收起会被这里的自动展开立马顶开，
+        // 提醒靠系统通知+页签条角标覆盖，声音只播一次，用户自己展开后再弹提醒弹窗
         if (dock.collapsed) {
-          await dock.expand()
-          await new Promise((r) => setTimeout(r, 150))
+          if (!notifiedReminders.has(first.todoId)) {
+            notifiedReminders.add(first.todoId)
+            void playRemindSound(settings.current?.remindSound || 'ring-default')
+          }
+        } else {
+          reminderTodo.value = first
+          void playRemindSound(settings.current?.remindSound || 'ring-default')
         }
-        reminderTodo.value = first
-        void playRemindSound(settings.current?.remindSound || 'ring-default')
       }
       // 系统通知按设置单独走，只发当天的新提醒（I-05）
       if (cfg?.notifySystem) {
@@ -367,7 +428,7 @@ async function reminderTick() {
             if (granted) {
               for (const t of fresh) {
                 notifiedReminders.add(t.todoId)
-                sendNotification({ title: 'LiteDo 提醒', body: t.title })
+                sendNotification({ title: '待办提醒', body: t.title })
               }
             }
           }

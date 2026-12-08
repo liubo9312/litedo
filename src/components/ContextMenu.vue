@@ -4,10 +4,11 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { addDays, todayString } from '../lib/date'
 import { api } from '../lib/api'
-import type { Priority } from '../types'
+import type { Priority, Tag } from '../types'
 import { useCollections } from '../stores/collections'
 import { useTodos } from '../stores/todos'
 import { useUi } from '../stores/ui'
+import DateTimePickDialog from './DateTimePickDialog.vue'
 import Icon from './Icon.vue'
 
 const ui = useUi()
@@ -25,6 +26,8 @@ const confirming = ref<'todo' | 'step' | null>(null)
 const tagQuery = ref('')
 const customDate = ref(todayString())
 const stepDueDate = ref(todayString())
+// 原版风格日期弹窗（'' 关闭 / 'due' 安排日期 / 'done' 完成时间）
+const dateDlg = ref<'' | 'due' | 'done'>('')
 const tags = ref<Tag[]>([])
 
 const todo = computed(() => ui.menu?.todo ?? null)
@@ -49,7 +52,7 @@ const priorityLabel = (value: Priority) =>
   })[value] ?? ''
 
 const backLabel = computed(
-  () => ({ priority: '优先级', list: '所属清单', tags: '标签', completedAt: '修改完成时间' })[page.value] ?? '',
+  () => ({ root: '', priority: '优先级', list: '所属清单', tags: '标签', completedAt: '修改完成时间', stepDue: '安排日期' })[page.value] ?? '',
 )
 
 async function place() {
@@ -101,11 +104,22 @@ function run(action: () => Promise<unknown>, toast?: string) {
 }
 
 /** 设为今天：子任务改自己的日期（后端支持），父待办走通用的日期补丁 */
-/** 子任务安排日期（H-03）：改子任务自己的 dueDate */
+function onDuePickConfirm(payload: { date: string | null }) {
+  applyStepDue(payload.date)
+}
+
+function onDonePickConfirm(payload: { date: string | null }) {
+  if (payload.date) customDate.value = payload.date
+  dateDlg.value = ''
+}
+
+/** 安排日期（H-03）：子任务改自己的 dueDate，普通待办走通用补丁 */
 function applyStepDue(day: string | null) {
   const t = todo.value
-  if (!t || !rootId.value) return
-  run(() => todos.setStepDueDate(rootId.value, t.id, day), day ? `已安排到 ${day}` : '已移到待安排')
+  if (!t) return
+  const rid = rootId.value
+  if (isStep.value && rid) run(() => todos.setStepDueDate(rid, t.id, day), day ? `已安排到 ${day}` : '已移到待安排')
+  else run(() => todos.update(t, { dueDate: day }), day ? `已安排到 ${day}` : '已移到待安排')
   close()
 }
 
@@ -286,7 +300,7 @@ const stepCount = computed(() => todo.value?.steps.length ?? 0)
           <span class="menu-arrow"><Icon name="chevron-right" :size="13" /></span>
         </button>
         <button v-if="isStep && todo?.dueDate" class="menu-item" role="menuitem" @click="applyStepDue(null)">移到待安排</button>
-        <button v-if="isStep" class="menu-item has-arrow" role="menuitem" @click="openPage('stepDue')">
+        <button class="menu-item has-arrow" role="menuitem" @click="openPage('stepDue')">
           安排日期
           <span class="menu-arrow"><Icon name="chevron-right" :size="13" /></span>
         </button>
@@ -315,16 +329,14 @@ const stepCount = computed(() => todo.value?.steps.length ?? 0)
         <button class="menu-item danger" role="menuitem" @click="askDelete">删除</button>
       </template>
 
-      <!-- 子任务安排日期（H-03） -->
+      <!-- 安排日期（H-03，普通待办与子任务通用） -->
       <template v-if="page === 'stepDue'">
         <p class="menu-group">安排日期</p>
         <button class="menu-item" role="menuitem" @click="applyStepDue(todayString())">今天</button>
         <button class="menu-item" role="menuitem" @click="applyStepDue(addDays(todayString(), 1))">明天</button>
         <button class="menu-item" role="menuitem" @click="applyStepDue(addDays(todayString(), 2))">后天</button>
         <button class="menu-item" role="menuitem" @click="applyStepDue(null)">移到待安排</button>
-        <div class="menu-item">
-          <input v-model="stepDueDate" type="date" class="step-date" @change="applyStepDue(stepDueDate)" />
-        </div>
+        <button class="menu-item" role="menuitem" @click="dateDlg = 'due'">选择日期…</button>
       </template>
 
       <!-- 优先级 -->
@@ -403,15 +415,31 @@ const stepCount = computed(() => todo.value?.steps.length ?? 0)
         >
           昨天
         </button>
-        <label class="menu-field">
-          或选日期
-          <input v-model="customDate" type="date" class="date-input" />
-        </label>
+        <label v-if="customDate && customDate !== todayString() && customDate !== addDays(todayString(), -1)" class="menu-hint">已选：{{ customDate }}</label>
+        <button class="menu-item" role="menuitem" @click="dateDlg = 'done'">选择日期…</button>
         <button class="menu-item primary" role="menuitem" @click="saveCompletedAt">保存</button>
         <p class="menu-hint">只修正完成记录，不影响安排日期</p>
       </template>
     </div>
   </template>
+
+  <!-- 原版风格日期弹窗（本次更新） -->
+  <DateTimePickDialog
+    v-if="dateDlg === 'due'"
+    mode="date"
+    title="安排日期"
+    :initial-date="stepDueDate"
+    @confirm="onDuePickConfirm"
+    @close="dateDlg = ''"
+  />
+  <DateTimePickDialog
+    v-if="dateDlg === 'done'"
+    mode="date"
+    title="修改完成时间"
+    :initial-date="customDate"
+    @confirm="onDonePickConfirm"
+    @close="dateDlg = ''"
+  />
 </template>
 
 <style scoped>

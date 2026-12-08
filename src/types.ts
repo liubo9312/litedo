@@ -77,10 +77,11 @@ export interface TodoInput {
 
 /** 对已有待办的改动。没写的字段不动，写成 null 表示清空 */
 export type TodoPatch = Partial<{
-  [K in 'title' | 'notes' | 'dueDate' | 'dueEndDate' | 'startTime' | 'endTime' | 'remindAt' | 'listId']: string | null
+  [K in 'title' | 'notes' | 'dueDate' | 'dueEndDate' | 'startTime' | 'endTime' | 'remindAt' | 'listId' | 'repeatRule']: string | null
 }> & {
   priority?: Priority
   progress?: number | null
+  progressState?: number | null
   steps?: Step[]
   tagIds?: string[]
 }
@@ -146,12 +147,43 @@ export interface NoteGroup {
 }
 
 /** 时间轴便签的一条记录（M 组） */
+/** 时间轴记录的关联（本次更新）：记录 ↔ 待办/便签 */
+export interface RecordLink {
+  recordId: string
+  targetType: 'todo' | 'note'
+  targetId: string
+  title: string
+}
+
+export interface RecordLinkInput {
+  targetType: 'todo' | 'note'
+  targetId: string
+}
+
+/** 时间轴自动归档规则（每条时间轴便签一份） */
+export interface TimelineArchiveRule {
+  noteId: string
+  enabled: boolean
+  /** 按天 day / 按周 week / 按月 month / 自定义 custom */
+  mode: 'day' | 'week' | 'month' | 'custom'
+  keepAmount: number
+  /** 天 day / 周 week / 月 month */
+  keepUnit: 'day' | 'week' | 'month'
+  /** 每天 daily / 每周 weekly / 每月 monthly */
+  frequency: 'daily' | 'weekly' | 'monthly'
+  /** HH:mm */
+  execTime: string
+  lastRunDate: string | null
+  lastRunAt: string | null
+}
+
 export interface NoteRecord {
   id: string
   noteId: string
   happenedAt: string
   content: string
   remindAt: string | null
+  archived: boolean
 }
 
 export interface TodoList {
@@ -348,6 +380,9 @@ export interface RemindItem {
   stepId: string | null
   title: string
   remindAt: string
+  /** 时间轴记录的提醒（本次更新）：带记录 id 和所在便签 id，todoId 里放的是便签 id */
+  noteId?: string | null
+  recordId?: string | null
 }
 
 /**

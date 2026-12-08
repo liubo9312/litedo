@@ -10,15 +10,19 @@
 // L-20 便签内查找：Ctrl+F 或工具栏，Custom Highlight 高亮，不改动正文。
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, messageOf } from '../lib/api'
+import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
-import type { Note, NoteRecord, Tag } from '../types'
+import type { Note, NoteRecord, Tag, RecordLink, RecordLinkInput, Todo, TodoView } from '../types'
 import ColorPicker from './ColorPicker.vue'
+import NoteArchiveDialog from './NoteArchiveDialog.vue'
+import DateTimePickDialog from './DateTimePickDialog.vue'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ noteId: string }>()
 const emit = defineEmits<{ close: []; openWindow: [] }>()
 
 const ui = useUi()
+const notes = useNotes()
 
 const note = ref<Note | null>(null)
 const editorEl = ref<HTMLElement | null>(null)
@@ -48,7 +52,19 @@ const recordGroups = computed(() => {
     }
     g.items.push(record)
   }
+  if (recSortAsc.value) {
+    groups.reverse()
+    for (const g of groups) g.items.reverse()
+  }
   return groups
+})
+
+/** 按时间轴铺：不分日期组的一条流水 */
+const flatRecords = computed(() => {
+  const list = [...records.value]
+  list.sort((a, b) => a.happenedAt.localeCompare(b.happenedAt))
+  if (!recSortAsc.value) list.reverse()
+  return list
 })
 
 function recDateLabel(date: string): string {
@@ -417,8 +433,11 @@ function jumpAtRef(el: HTMLElement) {
     ui.noteId = null
     void import('../stores/todos').then(({ useTodos }) => {
       const todos = useTodos()
-      void todos.load()
-      todos.locate(id)
+      void todos.load().then(async () => {
+        const all = await api.todos.list('all' as TodoView)
+        const t = all.find((x) => x.id === id)
+        if (t) await todos.locate(t)
+      })
     })
   }
 }
@@ -448,7 +467,7 @@ async function checkConflict() {
   try {
     const fresh = await api.notes.getById(note.value.id)
     if (fresh && fresh.updatedAt !== note.value.updatedAt) {
-      ui.notify('另一窗口已更新')
+      // 只静默同步时间戳（用户要求：实时保存时不弹“另一窗口已更新”）
       note.value.updatedAt = fresh.updatedAt
     }
   } catch {
@@ -1048,7 +1067,8 @@ async function load() {
     if (editorEl.value) editorEl.value.innerHTML = found.content
     rebuildOutline()
   } else {
-    records.value = await api.notes.records(found.id)
+    records.value = await api.notes.records(found.id, recArchivedView.value)
+    recContentInit()
   }
   loaded = true
 }
@@ -1120,6 +1140,9 @@ async function save() {
 }
 
 onMounted(() => {
+  // 右键格式菜单：点外面就关（菜单自己 mousedown.stop 不受影响）
+  document.addEventListener('mousedown', closeRecMenuOnDoc)
+  void loadRecLinks()
   window.clearTimeout(saveTimer)
   window.clearTimeout(retryTimer)
   void load()
@@ -1131,6 +1154,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  document.removeEventListener('mousedown', closeRecMenuOnDoc)
+  document.removeEventListener('mousedown', closeRecPickerOnDoc)
   window.clearTimeout(saveTimer)
   window.clearTimeout(retryTimer)
   closeFind()
@@ -1197,13 +1222,44 @@ function getBlock(node: Node | null): HTMLElement | null {
 
 // ---- 时间轴便签的记录（M-01 基础版）----
 async function addRecord() {
-  const content = recContent.value.trim()
+  const content = sanitizeRecHtml(recContentEl.value?.innerHTML ?? '').trim()
   if (!content || !note.value) return
   const happenedAt = normalizeWhen(recWhen.value)
-  const record = await api.notes.addRecord(note.value.id, { happenedAt, content, remindAt: null })
+  const record = await api.notes.addRecord(note.value.id, {
+    happenedAt,
+    content,
+    remindAt: recRemind.value ? normalizeWhen(recWhen.value) : null,
+  })
+  if (recArchivedView.value) {
+    recArchivedView.value = false // 新记录进普通时间轴，看完归档再添加时自动切回来
+    recWhen.value = ''
+    recRemind.value = false
+    if (recContentEl.value) recContentEl.value.innerHTML = ''
+    markRecSaved()
+    return
+  }
   records.value = [record, ...records.value]
-  recContent.value = ''
   recWhen.value = ''
+  recRemind.value = false
+  if (recContentEl.value) recContentEl.value.innerHTML = ''
+  markRecSaved()
+}
+
+// ---- 记录时间选择（本次更新）：原版风格日历弹窗，编辑表单与底部输入框共用 ----
+const whenDlg = ref<'' | 'composer' | 'edit'>('')
+
+function onWhenConfirm(payload: { date: string | null; time: string | null }) {
+  if (!payload.date) return
+  const when = `${payload.date}T${payload.time ?? '09:00'}`
+  if (whenDlg.value === 'composer') recWhen.value = when
+  else if (whenDlg.value === 'edit') editRecWhen.value = when
+  whenDlg.value = ''
+}
+
+function onWhenClear() {
+  if (whenDlg.value === 'composer') recWhen.value = ''
+  else if (whenDlg.value === 'edit') editRecWhen.value = ''
+  whenDlg.value = ''
 }
 
 function normalizeWhen(input: string): string {
@@ -1216,6 +1272,372 @@ async function deleteRecord(recordId: string) {
   if (!note.value) return
   await api.notes.deleteRecord(note.value.id, recordId)
   records.value = records.value.filter((r) => r.id !== recordId)
+  markRecSaved()
+}
+
+// ---- 记录编辑（本次更新）：记录保存后可以改，支持 **加粗**（存纯文本，渲染转粗体）----
+const recContentEl = ref<HTMLElement | null>(null)
+const editRecId = ref<string | null>(null)
+const editRecContent = ref('')
+const editRecWhen = ref('')
+const editRecContentEl = ref<HTMLElement | null>(null)
+
+/** v-for 里的字符串 ref 会收集成数组（Vue 3），这里用函数式 ref 保证拿到元素本身 */
+function bindEditRecEl(el: unknown) {
+  editRecContentEl.value = (el as HTMLElement | null) ?? null
+}
+const activeRecEditor = ref<'composer' | 'edit' | null>(null) // 最近聚焦的记录编辑器
+const recRemind = ref(false)
+const editRecRemind = ref(false)
+const recSavedAt = ref('')
+const recArchivedView = ref(false) // 正在看归档记录
+const recArchiveOpen = ref(false) // 自动归档规则弹窗
+const recGroupBy = ref<'day' | 'flat'>('day') // 按日期聚合 / 按时间轴铺
+const recSortAsc = ref(false) // 最新在前（默认）
+const recMenuOpen = ref<'' | 'group' | 'sort'>('') // 顶部小菜单
+
+async function loadRecs() {
+  if (!note.value) return
+  records.value = await api.notes.records(note.value.id, recArchivedView.value)
+}
+
+watch(recArchivedView, () => {
+  cancelEditRecord()
+  void loadRecs()
+})
+
+/** 归档 / 恢复一条记录 */
+async function archiveRecord(record: NoteRecord) {
+  if (!note.value) return
+  const target = !record.archived
+  await api.notes.setRecordArchived(note.value.id, record.id, target)
+  await loadRecs()
+  markRecSaved()
+}
+
+/** 生成待办：记录内容当标题（剥掉 ** 标记）、记录时间当安排日期 */
+async function genTodo(record: NoteRecord) {
+  const title = record.content.replace(/\*\*(.+?)\*\*/g, '$1').trim()
+  if (!title || !ui) return
+  await api.todos.create({ title, dueDate: record.happenedAt.slice(0, 10) })
+  ui.notify(`已生成待办「${title.slice(0, 12)}${title.length > 12 ? '…' : ''}」`)
+}
+
+function markRecSaved() {
+  recSavedAt.value = new Date().toTimeString().slice(0, 8)
+}
+
+/** **加粗** 渲染：先把内容当纯文本转义，再把成对的 ** 换成 <strong>，防止内容里的字符被当标签执行 */
+/** 旧记录（纯文本，可能带 **标记**）转成富文本 HTML，进编辑器用 */
+function recordToRich(content: string): string {
+  if (recordIsHtml(content)) return sanitizeRecHtml(content)
+  const escaped = content.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] ?? ch)
+  const withBold = escaped.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+  return withBold.split('\n').map((l) => `<div>${l || '<br>'}</div>`).join('')
+}
+
+/** 显示渲染：富文本记录净化后输出；旧纯文本按转义 + **加粗** 输出 */
+function renderRecord(content: string): string {
+  if (recordIsHtml(content)) return sanitizeRecHtml(content)
+  const escaped = content.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] ?? ch)
+  return escaped.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+}
+
+function recordIsHtml(content: string): boolean {
+  return /<(b|strong|i|em|u|s|ul|ol|li|a|span|div|p|br|font)\b/i.test(content)
+}
+
+/** 白名单净化：只留格式标签，去掉脚本/事件属性；记录内容会 v-html 显示，必须过这道 */
+function sanitizeRecHtml(html: string): string {
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const keep = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'S', 'UL', 'OL', 'LI', 'BR', 'DIV', 'P', 'A', 'SPAN', 'FONT'])
+  const walk = (node: Element): Node[] => {
+    const out: Node[] = []
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        out.push(child.cloneNode())
+        continue
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue
+      const el = child as HTMLElement
+      const tag = el.tagName
+      if (tag === 'SCRIPT' || tag === 'STYLE') continue
+      if (!keep.has(tag)) {
+        out.push(...walk(el))
+        continue
+      }
+      const clone = document.createElement(tag)
+      if (tag === 'A') {
+        const href = el.getAttribute('href') ?? ''
+        if (/^https?:\/\//i.test(href)) clone.setAttribute('href', href)
+      } else if (tag === 'SPAN' || tag === 'FONT') {
+        const color = el.style.color || el.getAttribute('color') || ''
+        const lh = el.style.lineHeight || ''
+        const weight = el.style.fontWeight || ''
+        const style = [color ? `color:${color}` : '', lh ? `line-height:${lh}` : '', weight ? `font-weight:${weight}` : ''].filter(Boolean).join(';')
+        if (style) clone.setAttribute('style', style)
+      }
+      clone.append(...walk(el))
+      out.push(clone)
+    }
+    return out
+  }
+  const wrap = document.createElement('div')
+  const frag = document.createDocumentFragment()
+  for (const node of walk(doc.body)) frag.append(node)
+  wrap.append(frag)
+  return wrap.innerHTML
+}
+
+/** 记录编辑器跑 execCommand（选中直接生效；没选中是后续输入的模式，同原版） */
+function recExec(cmd: string, val?: string) {
+  const el = (activeRecEditor.value ?? 'composer') === 'edit' ? editRecContentEl.value : recContentEl.value
+  if (!el) return
+  el.focus()
+  // 字色/行间距需要 span style；加粗等基础样式用标签（净化器白名单更稳）
+  document.execCommand('styleWithCSS', false, cmd === 'foreColor' ? 'true' : 'false')
+  document.execCommand(cmd, false, val)
+  syncRecInput()
+}
+
+/** 记录输入框内容同步（字数统计/保存判空用文本，落库用净化后的 HTML） */
+function syncRecInput() {
+  const which = activeRecEditor.value ?? 'composer'
+  if (which === 'edit') editRecContent.value = editRecContentEl.value?.innerHTML ?? ''
+  else recContent.value = recContentEl.value?.innerHTML ?? ''
+}
+
+/** 新建记录默认带项目符号（对齐原版编辑框里的 •） */
+function recContentInit() {
+  if (recContentEl.value) recContentEl.value.innerHTML = '<ul><li><br></li></ul>'
+}
+
+function recBold() {
+  recExec('bold')
+}
+
+// ---- 记录输入/编辑框的右键格式菜单（本次更新，对齐原版）----
+const recMenu = ref<{ x: number; y: number; which: 'composer' | 'edit'; recordId?: string | null } | null>(null)
+const recMenuPos = ref({ x: 0, y: 0 })
+const recLinkUrl = ref('')
+const recMenuSub = ref<'' | 'link' | 'color' | 'lh' | 'insert'>('') // 当前展开的子菜单
+const recLineHeight = ref('1.5')
+const REC_COLORS = ['#e05a5a', '#e8a23c', '#57b39a', '#5a8fd0', '#9a6bd0', '#333333']
+const recLinkOpen = ref(false) // 右键菜单里的链接子行
+
+// ---- 记录关联（本次更新，对齐原版）：记录 ↔ 待办/便签 ----
+const recLinks = ref<RecordLink[]>([])
+const recPickerOpen = ref(false)
+const recPickerQuery = ref('')
+const pickerTodos = ref<Todo[]>([])
+
+async function loadRecLinks() {
+  if (!props.noteId) return
+  recLinks.value = await api.notes.recordLinks(props.noteId)
+}
+
+const linksOf = (recordId: string) => recLinks.value.filter((l) => l.recordId === recordId)
+
+/** 关联标签点击：待办=弹编辑窗；便签=跳到那条便签 */
+function chipClick(link: { targetType: string; targetId: string }) {
+  if (link.targetType === 'note') {
+    ui.noteId = link.targetId
+    return
+  }
+  void (async () => {
+    const all = await api.todos.list('all' as TodoView)
+    const todo = all.find((t) => t.id === link.targetId)
+    if (todo) ui.openEditor(todo)
+  })()
+}
+
+const pickerRecordId = ref<string | null>(null)
+
+async function addLink(target: { targetType: 'todo' | 'note'; targetId: string }) {
+  const recordId = pickerRecordId.value
+  if (!recordId || !target.targetId) return
+  const next = [
+    ...recLinks.value.filter((l) => l.recordId === recordId),
+    { recordId, targetType: target.targetType, targetId: target.targetId },
+  ].map((l) => ({ recordId: l.recordId, targetType: l.targetType, targetId: l.targetId }))
+  await api.notes.setRecordLinks(recordId, next)
+  recLinks.value = await api.notes.recordLinks(props.noteId)
+  recPickerOpen.value = false
+  recPickerQuery.value = ''
+}
+
+async function removeLink(link: RecordLink) {
+  const rest = recLinks.value.filter((l) => !(l.recordId === link.recordId && l.targetType === link.targetType && l.targetId === link.targetId))
+  const inputs: RecordLinkInput[] = rest.map((l) => ({ targetType: l.targetType, targetId: l.targetId }))
+  await api.notes.setRecordLinks(link.recordId, inputs)
+  recLinks.value = recLinks.value.filter((l) => !(l.recordId === link.recordId && l.targetType === link.targetType && l.targetId === link.targetId))
+}
+
+const pickerTodoMatches = computed(() => {
+  const q = recPickerQuery.value.trim()
+  const linked = new Set(recLinks.value.filter((l) => l.targetType === 'todo').map((l) => l.targetId))
+  return pickerTodos.value.filter((t) => !linked.has(t.id) && (!q || (t.title || '').includes(q))).slice(0, 8)
+})
+
+const pickerNoteMatches = computed(() => {
+  const q = recPickerQuery.value.trim()
+  const linked = new Set(recLinks.value.filter((l) => l.targetType === 'note').map((l) => l.targetId))
+  return notes.notes.filter((n) => !linked.has(n.id) && (!q || (n.title || '无标题').includes(q))).slice(0, 8)
+})
+
+async function openRecPicker(recordId: string) {
+  pickerRecordId.value = recordId
+  recPickerOpen.value = !recPickerOpen.value
+  recPickerQuery.value = ''
+  if (recPickerOpen.value) {
+    pickerTodos.value = await api.todos.list('all' as TodoView)
+  }
+}
+
+// 点外面关闭选择弹层（“添加关联”按钮自己有开关逻辑，别抢）
+function closeRecPickerOnDoc(event: MouseEvent) {
+  const el = event.target as HTMLElement | null
+  if (el?.closest('.rec-picker, .rec-link-add')) return
+  recPickerOpen.value = false
+}
+
+function closeRecMenuOnDoc(event: MouseEvent) {
+  const el = event.target as HTMLElement | null
+  if (el?.closest('.rec-fmt-menu')) return
+  recMenu.value = null
+}
+
+function openRecMenu(which: 'composer' | 'edit', event: MouseEvent) {
+  recMenu.value = { x: event.clientX, y: event.clientY, which, recordId: which === 'edit' ? editRecId.value : null }
+  recMenuPos.value = { x: event.clientX, y: event.clientY }
+}
+
+/** 右键菜单动作一律走富文本命令（所见即所得） */
+function menuBold() {
+  recExec('bold')
+}
+
+function menuList() {
+  recExec('insertUnorderedList')
+}
+
+function menuClearFormat() {
+  recExec('removeFormat')
+}
+
+function menuColor(color: string) {
+  recExec('foreColor', color)
+  recMenu.value = null
+}
+
+function recLineHeightSet(lh: string) {
+  recLineHeight.value = lh
+  const selHtml = recSelectionHtml()
+  if (selHtml) recExec('insertHTML', `<span style="line-height:${lh}">${selHtml}</span>`)
+  else {
+    const el = (activeRecEditor.value ?? 'composer') === 'edit' ? editRecContentEl.value : recContentEl.value
+    if (el) recExec('insertHTML', `<div style="line-height:${lh}">${el.innerHTML}</div>`)
+  }
+  recMenuSub.value = ''
+  recMenu.value = null
+}
+
+function genTodoFromMenu() {
+  const rec = records.value.find((r) => r.id === recMenu.value?.recordId)
+  if (rec) void genTodo(rec)
+  recMenuSub.value = ''
+  recMenu.value = null
+}
+
+function menuLinkApply() {
+  const url = recLinkUrl.value.trim()
+  if (!/^https?:\/\//i.test(url)) return
+  const selHtml = recSelectionHtml()
+  if (selHtml) recExec('createLink', url)
+  else recExec('insertHTML', `<a href="${url}">${url}</a>`)
+  recLinkOpen.value = false
+  recLinkUrl.value = ''
+  recMenu.value = null
+}
+
+function recSelectionHtml(): string {
+  const el = (activeRecEditor.value ?? 'composer') === 'edit' ? editRecContentEl.value : recContentEl.value
+  const sel = window.getSelection()
+  if (!el || !sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) return ''
+  const wrap = document.createElement('div')
+  wrap.append(sel.getRangeAt(0).cloneContents())
+  return wrap.innerHTML
+}
+
+function menuCopy() {
+  const selHtml = recSelectionHtml()
+  if (selHtml) void navigator.clipboard.writeText(selHtml)
+  else document.execCommand('copy')
+}
+
+async function menuPaste() {
+  try {
+    const text = await navigator.clipboard.readText()
+    if (text) recExec('insertText', text)
+  } catch {
+    /* 剪贴板不可读就算了 */
+  }
+}
+
+function menuCut() {
+  const selHtml = recSelectionHtml()
+  if (selHtml) void navigator.clipboard.writeText(selHtml)
+  recExec('cut')
+}
+
+function menuUndo() {
+  recExec('undo')
+}
+
+function menuRedo() {
+  recExec('redo')
+}
+
+function startEditRecord(record: NoteRecord) {
+  if (editRecId.value === record.id) return // 已经在编辑这条，双击别把草稿重置掉
+  editRecId.value = record.id
+  editRecWhen.value = record.happenedAt.replace(' ', 'T')
+  editRecRemind.value = !!record.remindAt
+  activeRecEditor.value = 'edit'
+  // 上一次编辑残留的关联选择弹层状态别带进来
+  recPickerOpen.value = false
+  recPickerQuery.value = ''
+  pickerRecordId.value = null
+  void nextTick(() => {
+    if (editRecContentEl.value) {
+      editRecContentEl.value.innerHTML = recordToRich(record.content)
+      editRecContentEl.value.focus()
+    }
+  })
+}
+
+function cancelEditRecord() {
+  editRecId.value = null
+  editRecContent.value = ''
+  editRecWhen.value = ''
+  recPickerOpen.value = false
+  recPickerQuery.value = ''
+  pickerRecordId.value = null
+}
+
+async function saveEditRecord() {
+  if (!note.value || !editRecId.value) return
+  const content = sanitizeRecHtml(editRecContentEl.value?.innerHTML ?? '').trim()
+  const record = records.value.find((r) => r.id === editRecId.value)
+  if (!content || !record) return
+  const happenedAt = normalizeWhen(editRecWhen.value)
+  const remindAt = editRecRemind.value ? happenedAt : null
+  await api.notes.updateRecord(note.value.id, editRecId.value, { happenedAt, content, remindAt })
+  records.value = records.value.map((r) =>
+    r.id === editRecId.value ? { ...r, content, happenedAt, remindAt } : r,
+  )
+  cancelEditRecord()
+  markRecSaved()
 }
 </script>
 
@@ -1419,7 +1841,7 @@ async function deleteRecord(recordId: string) {
         <!-- L-19 @ 关联选择器 -->
         <div v-if="atOpen" class="at-pop" :style="{ left: `${atPos.x}px`, top: `${atPos.y}px` }">
           <input v-model="atQuery" class="at-input" placeholder="搜索待办或便签…" @input="searchAt" @keydown.enter.prevent="atItems[0] && pickAt(atItems[0])" />
-          <button v-for="(item, i) in atItems" :key="item.kind + item.id" class="at-item" :class="{ kind: item.kind }" @click="pickAt(item)">
+          <button v-for="item in atItems" :key="item.kind + item.id" class="at-item" :class="{ kind: item.kind }" @click="pickAt(item)">
             <span class="at-kind">{{ item.kind === 'todo' ? '☑' : '📝' }}</span>{{ item.title }}
           </button>
           <p v-if="!atItems.length" class="none">没有匹配的待办或便签</p>
@@ -1465,10 +1887,61 @@ async function deleteRecord(recordId: string) {
     <!-- timeline 时间轴便签：记录列表 + 新增（M-01） -->
     <template v-else>
       <div class="rec-add">
-        <textarea v-model="recContent" class="rec-input" rows="2" placeholder="记录一条…"></textarea>
+        <div
+          ref="recContentEl"
+          class="rec-input rich"
+          contenteditable="true"
+          data-placeholder="写下时间轴记录…"
+          @input="syncRecInput()"
+          @focus="activeRecEditor = 'composer'"
+          @contextmenu.prevent="activeRecEditor = 'composer'; openRecMenu('composer', $event)"
+        ></div>
         <div class="rec-row">
-          <input v-model="recWhen" type="datetime-local" class="rec-when" />
-          <button class="rec-save" :disabled="!recContent.trim()" @click="addRecord">保存</button>
+          <button class="rec-when" title="记录时间" @click="whenDlg = 'composer'">{{ recWhen ? recWhen.replace('T', ' ') : '现在' }}</button>
+          <span class="pop-wrap">
+            <button class="rec-ic" title="时间轴自动归档规则" @click="recArchiveOpen = true"><Icon name="archive" :size="13" /></button>
+          </span>
+          <span class="pop-wrap">
+            <button
+              class="rec-ic"
+              :class="{ on: recMenuOpen === 'group' }"
+              title="按日期聚合 / 按时间轴铺"
+              @click="recMenuOpen = recMenuOpen === 'group' ? '' : 'group'"
+            ><Icon name="book" :size="13" /></button>
+            <span v-if="recMenuOpen === 'group'" class="pop-menu" @click.stop>
+              <button class="pop-item" :class="{ on: recGroupBy === 'day' }" @click="recGroupBy = 'day'; recMenuOpen = ''">
+                按日期聚合 <Icon v-if="recGroupBy === 'day'" name="check" :size="12" />
+              </button>
+              <button class="pop-item" :class="{ on: recGroupBy === 'flat' }" @click="recGroupBy = 'flat'; recMenuOpen = ''">
+                按时间轴铺 <Icon v-if="recGroupBy === 'flat'" name="check" :size="12" />
+              </button>
+            </span>
+          </span>
+          <span class="pop-wrap">
+            <button
+              class="rec-ic"
+              :class="{ on: recMenuOpen === 'sort' }"
+              title="排序"
+              @click="recMenuOpen = recMenuOpen === 'sort' ? '' : 'sort'"
+            ><Icon name="filter" :size="13" /></button>
+            <span v-if="recMenuOpen === 'sort'" class="pop-menu" @click.stop>
+              <button class="pop-item" :class="{ on: !recSortAsc }" @click="recSortAsc = false; recMenuOpen = ''">
+                最新在前 <Icon v-if="!recSortAsc" name="check" :size="12" />
+              </button>
+              <button class="pop-item" :class="{ on: recSortAsc }" @click="recSortAsc = true; recMenuOpen = ''">
+                最早在前 <Icon v-if="recSortAsc" name="check" :size="12" />
+              </button>
+            </span>
+          </span>
+          <span class="rec-flex"></span>
+          <span class="rec-switch-row" title="开启后按记录时间到点提醒">
+            <span class="switch" :class="{ on: recRemind }" @click="recRemind = !recRemind"><i /></span>
+            <span class="switch-label">是否提醒</span>
+          </span>
+        </div>
+        <div class="rec-row">
+          <button class="rec-bold" title="加粗：先选中文字再点，或直接插入 **占位**" @click="recBold"><b>B</b></button>
+          <button class="rec-save" :disabled="!recContent" @click="addRecord">{{ recArchivedView ? '保存到时间轴' : '保存' }}</button>
           <button class="rec-outline-btn" title="日期大纲：按日期定位、全部展开/收起" @click="recOutlineOpen = !recOutlineOpen">大纲</button>
         </div>
         <div v-if="recOutlineOpen" class="rec-outline">
@@ -1485,22 +1958,208 @@ async function deleteRecord(recordId: string) {
         </div>
       </div>
       <div class="rec-list">
-        <template v-for="g in recordGroups" :key="g.date">
-          <button class="rec-day" :data-rec-group="g.date" @click="toggleRecGroup(g.date)">
-            <Icon :name="recFolded.has(g.date) ? 'chevron-right' : 'chevron-down'" :size="12" />
-            <span class="rec-day-label">{{ recDateLabel(g.date) }}</span>
-            <span class="rec-day-count">{{ g.items.length }}</span>
-          </button>
-          <template v-if="!recFolded.has(g.date)">
-            <div v-for="record in g.items" :key="record.id" class="rec-item">
-              <span class="rec-time">{{ record.happenedAt.slice(11, 16) }}</span>
-              <p class="rec-content">{{ record.content }}</p>
-              <button class="rec-del" title="删除记录" @click="deleteRecord(record.id)"><Icon name="trash" :size="12" /></button>
-            </div>
+        <template v-if="recGroupBy === 'day'">
+          <template v-for="g in recordGroups" :key="g.date">
+            <button class="rec-day" :data-rec-group="g.date" @click="toggleRecGroup(g.date)">
+              <Icon :name="recFolded.has(g.date) ? 'chevron-right' : 'chevron-down'" :size="12" />
+              <span class="rec-day-label">{{ recDateLabel(g.date) }}<span v-if="recArchivedView" class="rec-arch-tag">（归档）</span></span>
+              <span class="rec-day-count">{{ g.items.length }}</span>
+            </button>
+            <template v-if="!recFolded.has(g.date)">
+              <div
+                v-for="record in g.items"
+                :key="record.id"
+                class="rec-item"
+                :class="{ editing: editRecId === record.id }"
+                @dblclick="!recArchivedView && startEditRecord(record)"
+              >
+                <template v-if="editRecId === record.id">
+                  <div
+                    :ref="bindEditRecEl"
+                    class="rec-input rich"
+                    contenteditable="true"
+                    @input="syncRecInput()"
+                    @focus="activeRecEditor = 'edit'"
+                    @contextmenu.prevent="activeRecEditor = 'edit'; openRecMenu('edit', $event)"
+                  ></div>
+                  <div class="rec-row">
+                    <button class="rec-when" title="记录时间" @click="whenDlg = 'edit'">{{ editRecWhen ? editRecWhen.replace('T', ' ') : '现在' }}</button>
+                    <span class="rec-switch-row" title="开启后按记录时间到点提醒">
+                      <span class="switch" :class="{ on: editRecRemind }" @click="editRecRemind = !editRecRemind"><i /></span>
+                      <span class="switch-label">是否提醒</span>
+                    </span>
+                  </div>
+                  <div class="rec-form-foot">
+                    <button class="rec-cancel-btn" @click="cancelEditRecord">取消</button>
+                    <button class="rec-save" :disabled="!editRecContent" @click="saveEditRecord">保存</button>
+                  </div>
+                  <span v-if="linksOf(record.id).length" class="rec-links">
+                    <button
+                      v-for="link in linksOf(record.id)"
+                      :key="link.targetType + link.targetId"
+                      class="rec-link-chip"
+                      :title="link.targetType === 'todo' ? '打开待办' : '打开便签'"
+                      @click.stop="chipClick(link)"
+                    >
+                      <Icon :name="link.targetType === 'todo' ? 'check' : 'book'" :size="10" />
+                      {{ link.title || (link.targetType === 'todo' ? '待办' : '便签') }}
+                      <span class="rec-link-x" title="取消关联" @click.stop="removeLink(link)">×</span>
+                    </button>
+                  </span>
+                  <span class="rec-links">
+                    <button class="rec-link-chip rec-link-add" @click.stop="openRecPicker(record.id)">＋ 添加关联</button>
+                  </span>
+                  <div v-if="recPickerOpen" class="rec-picker" @mousedown.stop>
+                    <input v-model="recPickerQuery" class="rec-picker-input" placeholder="搜索待办或便签" />
+                    <div class="rec-picker-list">
+                      <button v-for="t in pickerTodoMatches" :key="'t' + t.id" class="rec-picker-item" @click.stop="addLink({ targetType: 'todo', targetId: t.id })">
+                        <span class="tag-dot" style="background: var(--accent)" />
+                        <span class="tag-name">{{ t.title || '无标题' }}</span>
+                        <span class="picker-kind">待办</span>
+                      </button>
+                      <button v-for="n in pickerNoteMatches" :key="'n' + n.id" class="rec-picker-item" @click.stop="addLink({ targetType: 'note', targetId: n.id })">
+                        <span class="tag-dot" style="background: var(--text-3)" />
+                        <span class="tag-name">{{ n.title || '无标题' }}</span>
+                        <span class="picker-kind">便签</span>
+                      </button>
+                      <p v-if="!pickerTodoMatches.length && !pickerNoteMatches.length" class="picker-none">没有匹配的待办或便签</p>
+                    </div>
+                  </div>
+                </template>
+                <template v-else>
+                  <span class="rec-time" :class="{ reminded: !!record.remindAt }">
+                    <Icon v-if="record.remindAt" name="bell" :size="10" />
+                    {{ record.happenedAt.slice(11, 16) }}
+                  </span>
+                  <!-- 记录内容是纯文本，**加粗** 在渲染时转粗体；先转义再替换，内容不会被当成 HTML 执行 -->
+                  <p class="rec-content" v-html="renderRecord(record.content)"></p>
+                  <span v-if="linksOf(record.id).length" class="rec-links">
+                    <button
+                      v-for="link in linksOf(record.id)"
+                      :key="link.targetType + link.targetId"
+                      class="rec-link-chip"
+                      :title="link.targetType === 'todo' ? '打开待办' : '打开便签'"
+                      @click.stop="chipClick(link)"
+                    >
+                      <Icon :name="link.targetType === 'todo' ? 'check' : 'book'" :size="10" />
+                      {{ link.title || (link.targetType === 'todo' ? '待办' : '便签') }}
+                    </button>
+                  </span>
+                  <template v-if="!recArchivedView">
+                    <button class="rec-gen" title="生成待办：记录当标题、记录时间当日期" @click="genTodo(record)"><Icon name="check" :size="12" /></button>
+                    <button class="rec-edit" title="编辑记录（也可双击）" @click="startEditRecord(record)"><Icon name="edit" :size="12" /></button>
+                    <button class="rec-arch" title="归档：从时间轴收起，可查看/恢复" @click="archiveRecord(record)"><Icon name="archive" :size="12" /></button>
+                    <button class="rec-del" title="删除记录" @click="deleteRecord(record.id)"><Icon name="trash" :size="12" /></button>
+                  </template>
+                  <template v-else>
+                    <button class="rec-arch" title="恢复到时间轴" @click="archiveRecord(record)"><Icon name="restore" :size="12" /></button>
+                    <button class="rec-del" title="删除记录" @click="deleteRecord(record.id)"><Icon name="trash" :size="12" /></button>
+                  </template>
+                </template>
+              </div>
+            </template>
           </template>
+          <p v-if="!recordGroups.length" class="none">{{ recArchivedView ? '没有归档记录。' : '还没有记录。' }}</p>
         </template>
-        <p v-if="!records.length" class="none">还没有记录。</p>
+        <template v-else>
+          <div
+            v-for="record in flatRecords"
+            :key="record.id"
+            class="rec-item"
+            :class="{ editing: editRecId === record.id }"
+            @dblclick="!recArchivedView && startEditRecord(record)"
+          >
+            <span class="rec-time" :class="{ reminded: !!record.remindAt }">
+              <Icon v-if="record.remindAt" name="bell" :size="10" />
+              {{ record.happenedAt.slice(5, 16) }}
+            </span>
+            <p class="rec-content" v-html="renderRecord(record.content)"></p>
+            <template v-if="!recArchivedView">
+              <button class="rec-gen" title="生成待办" @click="genTodo(record)"><Icon name="check" :size="12" /></button>
+              <button class="rec-edit" title="编辑记录" @click="startEditRecord(record)"><Icon name="edit" :size="12" /></button>
+              <button class="rec-arch" title="归档" @click="archiveRecord(record)"><Icon name="archive" :size="12" /></button>
+              <button class="rec-del" title="删除记录" @click="deleteRecord(record.id)"><Icon name="trash" :size="12" /></button>
+            </template>
+            <template v-else>
+              <button class="rec-arch" title="恢复到时间轴" @click="archiveRecord(record)"><Icon name="restore" :size="12" /></button>
+              <button class="rec-del" title="删除记录" @click="deleteRecord(record.id)"><Icon name="trash" :size="12" /></button>
+            </template>
+          </div>
+          <p v-if="!flatRecords.length" class="none">{{ recArchivedView ? '没有归档记录。' : '还没有记录。' }}</p>
+        </template>
       </div>
+      <div class="rec-status">
+        <span v-if="recSavedAt">已保存 {{ recSavedAt }}</span>
+        <span v-else></span>
+        <span v-if="recContent">{{ recContentEl?.textContent?.length ?? 0 }} 字</span>
+      </div>
+      <!-- 记录输入/编辑框的右键格式菜单（对齐原版：工具行 + 清除格式/行间距/撤销重做/剪贴板/插入） -->
+      <div
+        v-if="recMenu"
+        class="rec-fmt-menu"
+        :style="{ left: `${Math.max(recMenuPos.x, 60)}px`, top: `${recMenuPos.y}px` }"
+        @mousedown.stop
+      >
+        <div class="rfm-tools">
+          <button class="rfm-tool" title="加粗" @click="menuBold"><b>B</b></button>
+          <button class="rfm-tool" title="项目符号列表" @click="menuList"><Icon name="list" :size="13" /></button>
+          <button class="rfm-tool" title="链接" @click="recMenuSub = recMenuSub === 'link' ? '' : 'link'"><Icon name="link" :size="13" /></button>
+          <button class="rfm-tool ta-color-a" title="文字颜色" @click="recMenuSub = recMenuSub === 'color' ? '' : 'color'"><b>A</b></button>
+        </div>
+        <div v-if="recMenuSub === 'link'" class="rfm-link-row" @mousedown.stop.prevent>
+          <input v-model="recLinkUrl" class="rfm-link-input" placeholder="http(s):// 地址" @keydown.enter.prevent="menuLinkApply" />
+          <button class="rfm-link-ok" @click="menuLinkApply">链接</button>
+        </div>
+        <div v-if="recMenuSub === 'color'" class="rfm-color-row" @mousedown.stop.prevent>
+          <button v-for="c in REC_COLORS" :key="c" class="rfm-color" :style="{ background: c }" @click="menuColor(c)" />
+        </div>
+        <span class="rfm-sep" />
+        <button class="rfm-row" @click="menuClearFormat">清除格式</button>
+        <div class="rfm-fly">
+          <button class="rfm-row" @click="recMenuSub = recMenuSub === 'lh' ? '' : 'lh'">
+            行间距 <span class="rfm-key">{{ recLineHeight }} ›</span>
+          </button>
+          <div v-if="recMenuSub === 'lh'" class="rfm-flyout" @mousedown.stop.prevent>
+            <button v-for="lh in ['1', '1.5', '2']" :key="lh" class="rfm-lh-item" @click="recLineHeightSet(lh)">{{ lh }}</button>
+          </div>
+        </div>
+        <button class="rfm-row" @click="menuUndo">撤销</button>
+        <button class="rfm-row" @click="menuRedo">重做</button>
+        <span class="rfm-sep" />
+        <button class="rfm-row" @click="menuCut">剪切 <span class="rfm-key">Ctrl+X</span></button>
+        <button class="rfm-row" @click="menuCopy">复制 <span class="rfm-key">Ctrl+C</span></button>
+        <button class="rfm-row" @click="menuPaste">粘贴 <span class="rfm-key">Ctrl+V</span></button>
+        <span class="rfm-sep" />
+        <div class="rfm-fly">
+          <button class="rfm-row" @click="recMenuSub = recMenuSub === 'insert' ? '' : 'insert'">插入 <span class="rfm-key">›</span></button>
+          <div v-if="recMenuSub === 'insert'" class="rfm-flyout" @mousedown.stop.prevent>
+            <button v-if="recMenu?.recordId" class="rfm-row" @click="genTodoFromMenu">生成待办</button>
+            <button class="rfm-row" disabled title="后续提供">图片</button>
+            <button class="rfm-row" disabled title="后续提供">附件</button>
+            <button class="rfm-row" disabled title="后续提供">表格</button>
+            <button class="rfm-row" disabled title="后续提供">添加关联</button>
+          </div>
+        </div>
+      </div>
+      <NoteArchiveDialog
+        v-if="recArchiveOpen"
+        :note-id="props.noteId"
+        @close="recArchiveOpen = false"
+        @view-archived="recArchivedView = true; recArchiveOpen = false"
+      />
+
+      <!-- 记录时间选择（原版风格日历弹窗） -->
+      <DateTimePickDialog
+        v-if="whenDlg"
+        :key="whenDlg"
+        mode="datetime"
+        title="记录时间"
+        :initial-date="whenDlg === 'composer' ? recWhen.slice(0, 10) : editRecWhen.slice(0, 10)"
+        :initial-time="whenDlg === 'composer' ? recWhen.slice(11, 16) : editRecWhen.slice(11, 16)"
+        @confirm="onWhenConfirm"
+        @clear="onWhenClear"
+        @close="whenDlg = ''"
+      />
     </template>
   </div>
 </template>
@@ -1558,6 +2217,7 @@ async function deleteRecord(recordId: string) {
 .toolbar {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 4px 10px;
@@ -2411,6 +3071,7 @@ async function deleteRecord(recordId: string) {
 
 .rec-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 6px;
@@ -2560,9 +3221,9 @@ async function deleteRecord(recordId: string) {
   white-space: pre-wrap;
 }
 
-.rec-del {
+.rec-del,
+.rec-edit {
   position: absolute;
-  right: 4px;
   top: 6px;
   display: none;
   place-items: center;
@@ -2572,7 +3233,538 @@ async function deleteRecord(recordId: string) {
   color: var(--text-3);
 }
 
-.rec-item:hover .rec-del {
+.rec-del {
+  right: 4px;
+}
+
+/* 编辑按钮在删除按钮左边；编辑中的条目铺开表单、不再响应双击 */
+.rec-edit {
+  right: 26px;
+}
+
+.rec-item.editing {
+  cursor: default;
+}
+
+.rec-bold {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  border-radius: calc(6px * var(--scale));
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.rec-remind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.rec-remind input {
+  accent-color: var(--accent);
+}
+
+.rec-gen {
+  position: absolute;
+  right: 70px;
+  top: 6px;
+  display: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: calc(5px * var(--scale));
+  color: var(--text-3);
+}
+
+.rec-arch {
+  position: absolute;
+  right: 48px;
+  top: 6px;
+  display: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: calc(5px * var(--scale));
+  color: var(--text-3);
+}
+
+.rec-arch:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.rec-item:hover .rec-arch {
+  display: grid;
+}
+
+/* 顶部图标行：归档视图切换 / 聚合 / 排序的小按钮和下拉 */
+.rec-ic {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: calc(6px * var(--scale));
+  color: var(--text-2);
+}
+
+.rec-ic:hover,
+.rec-ic.on {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.pop-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.pop-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 50;
+  min-width: 130px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: calc(8px * var(--scale));
+  background: var(--raised);
+  box-shadow: 0 8px 20px var(--shadow);
+}
+
+.pop-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: calc(5px * var(--scale));
+  color: var(--text-2);
+  font-size: 11.5px;
+  text-align: left;
+}
+
+.pop-item:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.pop-item.on {
+  color: var(--accent-strong);
+}
+
+.rec-switch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 16px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-3) 30%, transparent);
+  transition: background 0.15s ease;
+}
+
+.switch i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: left 0.15s ease;
+}
+
+.switch.on {
+  background: var(--accent);
+}
+
+.switch.on i {
+  left: 16px;
+}
+
+.switch-label {
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.rec-form-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.rec-cancel-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  border-radius: calc(6px * var(--scale));
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.rec-cancel-btn:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.rec-arch-tag {
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.rec-gen:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.rec-item:hover .rec-gen {
+  display: grid;
+}
+
+.rec-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.rec-time.reminded {
+  color: var(--accent);
+}
+
+.rec-status {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 14px;
+  color: var(--text-3);
+  font-size: 10px;
+  min-height: 20px;
+}
+
+/* 富文本记录输入框：contenteditable，占位用 :empty::before */
+.rec-input.rich {
+  min-height: 46px;
+  line-height: 1.5;
+  cursor: text;
+}
+
+.rec-input.rich:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-3);
+}
+
+.rec-input.rich ul,
+.rec-input.rich ol {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.rec-input.rich li {
+  margin: 0;
+}
+
+.rec-input.rich strong {
+  font-weight: 700;
+}
+
+.rec-input.rich a {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.rfm-link-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+}
+
+.rfm-link-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--input-border);
+  border-radius: calc(5px * var(--scale));
+  background: var(--surface-input);
+  color: var(--text-1);
+  font-size: 11.5px;
+}
+
+.rfm-link-ok {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(5px * var(--scale));
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11px;
+}
+
+.rfm-color-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+}
+
+.rfm-color {
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.rfm-color:hover {
+  outline: 2px solid var(--accent);
+}
+
+.rfm-lh-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+}
+
+.rfm-lh-item {
+  flex: 1;
+  height: 24px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  border-radius: calc(5px * var(--scale));
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.rfm-lh-item:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+/* 记录的关联选择列表（搜索待办或便签） */
+.rec-picker {
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: calc(8px * var(--scale));
+  background: var(--surface-panel);
+}
+
+.rec-picker-input {
+  width: 100%;
+  height: 26px;
+  margin-bottom: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--input-border);
+  border-radius: calc(6px * var(--scale));
+  background: var(--surface-input);
+  color: var(--text-1);
+  font-size: calc(11.5px * var(--scale));
+}
+
+.rec-picker-list {
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.rec-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 6px;
+  border-radius: calc(5px * var(--scale));
+  color: var(--text-2);
+  font-size: calc(11.5px * var(--scale));
+  text-align: left;
+}
+
+.rec-picker-item:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.rec-picker-item .tag-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-kind {
+  flex: none;
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.picker-none {
+  margin: 6px 0;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+/* 记录下方的关联标签 */
+.rec-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.rec-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: calc(6px * var(--scale));
+  color: var(--text-2);
+  font-size: calc(10.5px * var(--scale));
+}
+
+.rec-link-chip:hover {
+  border-color: var(--accent);
+  color: var(--text-1);
+}
+
+.rec-link-x {
+  color: var(--text-3);
+}
+
+.rec-link-x:hover {
+  color: var(--danger);
+}
+
+.rec-link-add {
+  border-style: dashed;
+  color: var(--accent-strong);
+}
+
+/* 右键格式菜单（对齐原版：工具行 + 分隔线 + 带快捷键的条目） */
+.rec-fmt-menu {
+  position: fixed;
+  z-index: 90;
+  min-width: 168px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: calc(9px * var(--scale));
+  background: var(--raised);
+  box-shadow: 0 10px 24px var(--shadow);
+  display: flex;
+  flex-direction: column;
+}
+
+.rfm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: calc(5px * var(--scale));
+  color: var(--text-1);
+  font-size: 11.5px;
+  text-align: left;
+}
+
+.rfm-row:hover {
+  background: var(--hover);
+}
+
+.rfm-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 2px 4px;
+}
+
+.rfm-tool {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  border: 0;
+  border-radius: calc(5px * var(--scale));
+  color: var(--text-1);
+  font-size: 12px;
+}
+
+.rfm-tool:hover {
+  background: var(--hover);
+}
+
+.ta-color-a b {
+  border-bottom: 2px solid var(--accent);
+  line-height: 1;
+}
+
+.rfm-fly {
+  position: relative;
+}
+
+.rfm-flyout {
+  position: absolute;
+  left: calc(100% + 4px);
+  top: -4px;
+  z-index: 5;
+  min-width: 96px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: calc(8px * var(--scale));
+  background: var(--raised);
+  box-shadow: 0 8px 20px var(--shadow);
+}
+
+.rfm-flyout .rfm-row:disabled {
+  color: var(--text-3);
+  opacity: 0.6;
+}
+
+.rfm-key {
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.rfm-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--line);
+}
+
+.rec-bold:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.rec-item:hover .rec-del,
+.rec-item:hover .rec-edit {
+  display: grid;
+}
+
+.rec-item:hover .rec-gen {
   display: grid;
 }
 
