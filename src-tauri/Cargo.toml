@@ -1,6 +1,6 @@
 [package]
 name = "litedo"
-version = "0.2.6"
+version = "0.2.7"
 description = "LiteDo - 贴边待办与便签"
 authors = ["LiteDo"]
 edition = "2021"
@@ -27,6 +27,12 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 uuid = { version = "1", features = ["v4"] }
 winreg = "0.55"
+# 飞书开放平台调用（JSON API + multipart 上传），rustls 免去系统 OpenSSL 依赖
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+# 隐藏锁密码校验（salt+SHA256，不存明文）
+sha2 = "0.10"
+# 含图日志推送：生成 docx（飞书的 md 导入带不了图片，docx 可以）
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 codegen-units = 1

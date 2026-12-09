@@ -3,26 +3,28 @@
 // 控件大多是下拉框，默认值带“（默认）”；改动立即保存。
 // 目前有内容的是面板设置（贴边/页签/字体字号）、个性化（归属/逾期/排序/编号）和关于。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { checkForUpdate, installUpdate, relaunch } from '../lib/updater'
-import { api } from '../lib/api'
+import { api, messageOf } from '../lib/api'
 import { PALETTE } from '../lib/palette'
 import { useCollections } from '../stores/collections'
 import { useDock } from '../stores/dock'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
-import type { FontColors, Settings } from '../types'
+import type { FeishuStatus, FontColors, Settings } from '../types'
 import CatFace from '../components/CatFace.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import Icon from '../components/Icon.vue'
 import Toast from '../components/Toast.vue'
 
-type Category = '通用' | '面板设置' | '个性化' | '快捷键' | '账户' | '订阅' | '数据' | '反馈' | '关于'
+type Category = '通用' | '面板设置' | '个性化' | '快捷键' | '账户' | '订阅' | '飞书' | '数据' | '反馈' | '关于'
 
 const CATEGORIES: ReadonlyArray<{ id: Category; icon: string; soon?: boolean }> = [
   { id: '通用', icon: 'settings'},
   { id: '面板设置', icon: 'collapse-right' },
   { id: '个性化', icon: 'user' },
   { id: '快捷键', icon: 'grid' },
+  { id: '飞书', icon: 'send' },
   { id: '账户', icon: 'user', soon: true },
   { id: '订阅', icon: 'power', soon: true },
   { id: '数据', icon: 'archive' },
@@ -463,7 +465,7 @@ async function openRecordingsFolder() {
   await api.data.openPath(dir + '/recordings')
 }
 
-async function flip(key: 'numbering' | 'doneStepsEnd' | 'showDetails' | 'notifySystem' | 'notifyBadge' | 'notifyTrayBlink' | 'autostart' | 'autostartHide' | 'updateAutoRemind' | 'quickRecord') {
+async function flip(key: 'numbering' | 'doneStepsEnd' | 'showDetails' | 'notifySystem' | 'notifyBadge' | 'notifyTrayBlink' | 'autostart' | 'autostartHide' | 'updateAutoRemind' | 'quickRecord' | 'dailyLogRemind') {
   const value = !current.value?.[key]
   if (await ui.perform(() => settings.patch({ [key]: value }))) {
     // 开机自启要同步给系统
@@ -480,7 +482,7 @@ async function flip(key: 'numbering' | 'doneStepsEnd' | 'showDetails' | 'notifyS
 }
 
 /** 通用下拉（勿扰时段、预览行数、一周开始日） */
-async function setStr(key: 'dndStart' | 'dndEnd' | 'weekStart', event: Event) {
+async function setStr(key: 'dndStart' | 'dndEnd' | 'weekStart' | 'dailyLogRemindTime', event: Event) {
   const value = (event.target as HTMLSelectElement).value
   if (current.value?.[key] === value) return
   await ui.perform(() => settings.patch({ [key]: value }))
@@ -502,6 +504,90 @@ const DND_TIMES = Array.from({ length: 24 * 4 }, (_, i) => {
   const m = String((i % 4) * 15).padStart(2, '0')
   return `${h}:${m}`
 })
+
+// ---- 飞书（每日日志推草稿）：凭证输入、浏览器授权、日志文件夹、日终提醒 ----
+
+const REDIRECT_URI = 'http://127.0.0.1:47826/callback'
+const feishuStatus = ref<FeishuStatus | null>(null)
+const feishuAppId = ref('')
+const feishuSecret = ref('')
+const feishuBusy = ref(false)
+let unlistenFeishu: UnlistenFn | undefined
+
+async function loadFeishuStatus() {
+  try {
+    feishuStatus.value = await api.feishu.status()
+  } catch {
+    feishuStatus.value = null
+  }
+}
+
+// 设置可能在别的窗口被改（比如日志窗口），凭证输入框跟随设置但别打断正在输入的值
+watch(
+  () => current.value,
+  (value) => {
+    if (!value) return
+    if (feishuAppId.value !== value.feishuAppId && document.activeElement?.id !== 'feishu-app-id') {
+      feishuAppId.value = value.feishuAppId
+    }
+    if (feishuSecret.value !== value.feishuAppSecret && document.activeElement?.id !== 'feishu-secret') {
+      feishuSecret.value = value.feishuAppSecret
+    }
+  },
+)
+
+async function saveFeishuCredentials() {
+  const nextId = feishuAppId.value.trim()
+  const nextSecret = feishuSecret.value.trim()
+  if (nextId === (current.value?.feishuAppId ?? '') && nextSecret === (current.value?.feishuAppSecret ?? '')) return
+  await ui.perform(() => settings.patch({ feishuAppId: nextId, feishuAppSecret: nextSecret }))
+  await loadFeishuStatus()
+}
+
+/** 授权前先把输入框里的凭证落库，保证 Rust 端用的是刚填的这组 */
+async function startFeishuAuth() {
+  await saveFeishuCredentials()
+  feishuBusy.value = true
+  try {
+    await api.feishu.authorize()
+    ui.notify('已打开浏览器，请在飞书页面完成授权')
+  } catch (error) {
+    feishuBusy.value = false
+    ui.notify(messageOf(error))
+  }
+}
+
+async function stopFeishuAuth() {
+  await ui.perform(() => api.feishu.disconnect())
+  await loadFeishuStatus()
+}
+
+async function setFeishuFolder(event: Event) {
+  const input = event.target as HTMLInputElement
+  const value = input.value.trim() || '工作日志'
+  input.value = value
+  await ui.perform(() => settings.patch({ feishuFolder: value }))
+}
+
+async function copyRedirect() {
+  try {
+    await navigator.clipboard.writeText(REDIRECT_URI)
+    ui.notify('回调地址已复制')
+  } catch {
+    ui.notify('复制失败')
+  }
+}
+
+onMounted(() => {
+  void loadFeishuStatus()
+  void listen<{ ok: boolean; message: string }>('feishu-auth-changed', (event) => {
+    feishuBusy.value = false
+    ui.notify(event.payload.message)
+    void loadFeishuStatus()
+  }).then((unlisten) => (unlistenFeishu = unlisten))
+})
+
+onUnmounted(() => unlistenFeishu?.())
 </script>
 
 <template>
@@ -1015,6 +1101,7 @@ const DND_TIMES = Array.from({ length: 24 * 4 }, (_, i) => {
 
           <p class="sec" style="text-align: center">更新记录</p>
           <div class="changelog">
+            <p><b>2026-12-09（2）</b>　新增「每日日志」：一键把今日完成、明日计划和工作心得整理成文档，推到飞书个人云空间成草稿（仅自己可见），支持插图（自动生成 docx 嵌入正文）、本地存档与历史、日终提醒；时间轴记录右键「插入」开放图片/附件/表格；便签右键新增隐藏锁（密码保护，锁定便签内容需输密码查看）、复制（整份含时间轴记录）、导出（.txt）和移动到分组；修复日历视图偶发点不开编辑、点击被拖动吃掉的问题；设置新增「飞书」分区。</p>
             <p><b>2026-12-09</b>　日期/时间选择全面对齐原版：安排日期（支持起止区间两次点选）、提醒、记录时间、归档执行时间都换成整页日历弹窗（农历、节气、节日、回到今天、今天/明天/后天/待安排快捷、选择时分步进器）；日历视图待办右键菜单与主窗口一致；到点提醒改为系统级通知（可在设置关闭），提醒弹层不再顶开贴边收起的面板；贴边收起修复：把面板推进边缘即吸附并收进边缘（推过头也吸附）、拖动中不再误收起；收起条「待办」页签左上角显示待处理提醒角标；时间轴记录新增关联（可关联待办或便签，点击直达）、右键格式菜单（字色/行间距/链接/撤销重做等）、自动归档规则（按天/周/月保留最近 N 条，到点自动执行）；分组视图对齐原版排版与右键菜单、便签栏分组标识；修复区间日期不生效、标签弹层被裁剪、分组空白便签误显示等问题。</p>
             <p><b>2026-12-07</b>　所有弹出层收进面板：到点提醒、编辑待办、确认框、新增便签等不再压住页签栏；新增窗口宽度把手（拖页签栏与面板的分界线调窗口宽度，与页签栏宽度把手分开）；时间轴便签记录支持编辑（双击或悬停点笔）和 **加粗** 样式；修复「点击便签展开」时面板跳到另一侧贴边、弹窗超出窗口、点击后误自动收起、便签库页签选中态不切换四个问题。</p>
             <p><b>2026-12-04</b>　拖拽排序全面修复并覆盖所有视图（待办/本周/本月/日历，拖到另一天=改期、子任务排序、含紧凑模式）、贴边方式简化为两种、新增展开方式设置（移入/点击）、到点提醒弹窗对齐原版、更新源国内加速、分组视图快捷添加、便签库卡片右键菜单。</p>
@@ -1025,6 +1112,86 @@ const DND_TIMES = Array.from({ length: 24 * 4 }, (_, i) => {
         </template>
 
         <!-- 数据（R-09：备份与迁移 + 本机存储） -->
+        <template v-else-if="category === '飞书'">
+          <p class="sec">应用凭证</p>
+          <div class="row">
+            <div class="row-label">
+              <span>App ID</span>
+              <Icon name="info" :size="12" class="info" title="飞书开放平台企业自建应用的 App ID" />
+            </div>
+            <input id="feishu-app-id" v-model="feishuAppId" class="control" placeholder="cli_…" @change="saveFeishuCredentials" />
+            <p class="hint">在飞书开发者后台（open.feishu.cn）创建企业自建应用，在「凭证与基础信息」里获取。</p>
+          </div>
+          <div class="row">
+            <div class="row-label">
+              <span>App Secret</span>
+              <Icon name="info" :size="12" class="info" title="应用密钥，只保存在本机，用于换取你自己的访问令牌" />
+            </div>
+            <input id="feishu-secret" v-model="feishuSecret" class="control" type="password" placeholder="应用密钥" @change="saveFeishuCredentials" />
+            <p class="hint">只存在本机数据库里，不会上传。</p>
+          </div>
+
+          <p class="sec">授权</p>
+          <div class="row">
+            <div class="row-label">
+              <span>授权状态</span>
+              <Icon name="info" :size="12" class="info" title="授权后 LiteDo 以你的身份创建文档" />
+            </div>
+            <div class="feishu-state">
+              <span :class="{ ok: feishuStatus?.authorized }">{{ feishuStatus?.authorized ? `已授权：${feishuStatus.name}` : '未授权' }}</span>
+              <button class="pill-btn accent" :disabled="feishuBusy" @click="startFeishuAuth">{{ feishuBusy ? '等待授权…' : '去授权' }}</button>
+              <button v-if="feishuStatus?.authorized" class="pill-btn" @click="stopFeishuAuth">解除授权</button>
+            </div>
+            <p class="hint">点「去授权」会打开浏览器登录飞书；令牌到期自动续，约 30 天需重新授权一次。</p>
+          </div>
+          <div class="row">
+            <div class="row-label">
+              <span>应用后台要配的三处</span>
+              <Icon name="info" :size="12" class="info" title="授权前先在开放平台把应用配置好" />
+            </div>
+            <p class="hint feishu-steps">
+              ①「权限管理」开通 <code>drive:drive</code> 和 <code>offline_access</code> 两项权限；<br />
+              ②「安全设置 → 重定向 URL」添加 <code class="path-code">{{ REDIRECT_URI }}</code>
+              <button class="pill-btn small" title="复制回调地址" @click="copyRedirect">复制</button>；<br />
+              ③「版本管理与发布」创建版本并启用（企业版可能需要管理员审批）。
+            </p>
+          </div>
+
+          <p class="sec">每日日志</p>
+          <div class="row">
+            <div class="row-label">
+              <span>日志文件夹</span>
+              <Icon name="info" :size="12" class="info" title="推送的文档放在个人云空间根目录的这个文件夹里，没有会自动创建" />
+            </div>
+            <input class="control" :value="current?.feishuFolder ?? '工作日志'" @change="setFeishuFolder" />
+            <p class="hint">推送的文档仅自己可见（相当于草稿），编辑满意后再自行共享或发布。</p>
+          </div>
+          <div class="row">
+            <div class="row-label">
+              <span>日终提醒</span>
+              <Icon name="info" :size="12" class="info" title="到点弹一次提醒写日志，当天不重复" />
+            </div>
+            <button class="switch" :class="{ on: current?.dailyLogRemind }" role="switch" :aria-checked="current?.dailyLogRemind ?? false" @click="flip('dailyLogRemind')">
+              <span class="knob" />
+            </button>
+            <input
+              v-if="current?.dailyLogRemind"
+              class="control time"
+              type="time"
+              :value="current?.dailyLogRemindTime ?? '18:00'"
+              @change="setStr('dailyLogRemindTime', $event)"
+            />
+            <p class="hint">到点弹一条提醒，点「去生成」直接打开每日日志窗口。</p>
+          </div>
+          <div class="row">
+            <div class="row-label">
+              <span>打开日志窗口</span>
+            </div>
+            <button class="pill-btn" @click="ui.perform(() => api.dailyLog.toggle())">打开每日日志</button>
+            <p class="hint">生成、编辑、推送和近期日志都在日志窗口里；主面板「… → 每日日志」也能打开。</p>
+          </div>
+        </template>
+
         <template v-else-if="category === '数据'">
           <p class="sec">数据存放位置</p>
           <div class="row">
@@ -1595,5 +1762,39 @@ const DND_TIMES = Array.from({ length: 24 * 4 }, (_, i) => {
 .sound-preview:hover {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent-strong);
+}
+
+/* 飞书分区：授权状态行、小号按钮、带编号的配置说明 */
+.feishu-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.feishu-state span {
+  min-width: 90px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.feishu-state span.ok {
+  color: var(--ok, #5b8c5a);
+}
+
+.pill-btn.small {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 10.5px;
+}
+
+.feishu-steps code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--hover);
+  font-size: 10.5px;
+}
+
+.row .control.time {
+  width: 110px;
 }
 </style>

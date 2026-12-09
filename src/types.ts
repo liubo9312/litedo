@@ -134,6 +134,8 @@ export interface Note {
   showSide: boolean
   /** 是否已归档 */
   archived: boolean
+  /** 隐藏锁：锁上的便签要输密码才能看内容 */
+  locked: boolean
 }
 
 /** 便签分组（便签库 N 组） */
@@ -369,8 +371,53 @@ export interface Settings {
   quadrant: QuadrantSettings
   /** 待办日期归属（F-08） */
   dateAttribution: DateAttribution
+  /** 飞书自建应用凭证（每日日志推草稿用） */
+  feishuAppId: string
+  feishuAppSecret: string
+  /** 日志在飞书云空间落的文件夹名 */
+  feishuFolder: string
+  /** 日终提醒写日志（当天只提醒一次） */
+  dailyLogRemind: boolean
+  dailyLogRemindTime: string
+  /** 最近一次弹出日志提醒的日期 */
+  dailyLogRemindedOn: string | null
+  /** 隐藏锁：salt/校验值，两个都空 = 未启用（不存明文） */
+  privacySalt: string
+  privacyVerifier: string
   window: WindowState
   calendar: CalendarSettings
+}
+
+/** 飞书授权状态（设置页和日志窗口共用） */
+export interface FeishuStatus {
+  /** App ID/Secret 是否已填写 */
+  configured: boolean
+  authorized: boolean
+  /** 授权用户名 */
+  name: string
+  /** 访问令牌到期时刻（展示用） */
+  expiresAt: string | null
+  scope: string
+  folder: string
+}
+
+/** 每日日志收集出来的一行素材 */
+export interface DailyLogCollected {
+  title: string
+  /** true 今日完成 / false 计划 */
+  done: boolean
+  completedAt: string | null
+  dueDate: string | null
+}
+
+/** 每日日志的一篇本地存档（按天一条） */
+export interface DailyLogRecord {
+  day: string
+  markdown: string
+  feishuUrl: string | null
+  feishuToken: string | null
+  pushedAt: string | null
+  updatedAt: string
 }
 
 /** 到点提醒的一条（本次更新）：顶层待办或子任务 */

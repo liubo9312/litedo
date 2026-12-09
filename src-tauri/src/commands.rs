@@ -618,6 +618,72 @@ pub fn notes_reorder(ids: Vec<String>, app: AppHandle, db: State<'_, Db>) -> App
     Ok(())
 }
 
+/// 复制便签（对齐原版右键"复制"）：正文/标签/分组/附件/时间轴记录整份拷贝，标题加"副本"。
+#[tauri::command]
+pub fn notes_duplicate(app: AppHandle, id: String, db: State<'_, Db>) -> AppResult<crate::notes::Note> {
+    let created_at = crate::timeutil::now_stamp();
+    let note = db.write(|conn| crate::notes::duplicate(conn, &id, &created_at))?;
+    // 附件文件跟着搬一份
+    let src = crate::datapath::resolve(&app).join("attachments").join(&id);
+    let dest = crate::datapath::resolve(&app).join("attachments").join(&note.id);
+    if src.is_dir() {
+        let _ = std::fs::create_dir_all(&dest);
+        if let Ok(entries) = std::fs::read_dir(&src) {
+            for entry in entries.flatten() {
+                let _ = std::fs::copy(entry.path(), dest.join(entry.file_name()));
+            }
+        }
+    }
+    todos_changed(&app);
+    Ok(note)
+}
+
+/// 隐藏锁：标记/解除某张便签。
+#[tauri::command]
+pub fn notes_set_locked(id: String, locked: bool, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+    db.write(|conn| crate::notes::set_locked(conn, &id, locked))?;
+    todos_changed(&app);
+    Ok(())
+}
+
+// ---- 隐藏锁密码（privacy-lock，对齐原版）----
+
+/// 首次设置密码（要在设置某张便签的隐藏锁之前）。
+#[tauri::command]
+pub fn privacy_lock_setup(password: String, db: State<'_, Db>) -> AppResult<()> {
+    db.write(|conn| crate::settings::privacy_setup(conn, &password))
+}
+
+/// 校验密码（解锁便签用）。
+#[tauri::command]
+pub fn privacy_lock_verify(password: String, db: State<'_, Db>) -> AppResult<bool> {
+    db.read(|conn| Ok(crate::settings::privacy_verify(conn, &password)))
+}
+
+/// 解除隐私锁：清密码 + 全部便签解锁。
+#[tauri::command]
+pub fn privacy_lock_clear(password: String, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+    db.write(|conn| crate::settings::privacy_clear(conn, &password))?;
+    todos_changed(&app);
+    Ok(())
+}
+
+/// 隐私锁是否已设置密码。
+#[tauri::command]
+pub fn privacy_lock_status(db: State<'_, Db>) -> AppResult<bool> {
+    Ok(db.read(|conn| crate::settings::load(conn).map(|s| crate::settings::privacy_configured(&s)))?)
+}
+
+/// 导出文本文件（便签导出等）：前端拼好纯文本，这里只负责落盘。
+#[tauri::command]
+pub fn export_text_file(path: String, content: String) -> AppResult<()> {
+    if path.trim().is_empty() {
+        return Err(AppError::Msg("导出路径不能为空".into()));
+    }
+    std::fs::write(&path, content.as_bytes())?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn export_search_results(rows: Vec<crate::search_export_data::SearchRow>, format: String, path: String, db: State<'_, Db>) -> AppResult<usize> {
     let generated = crate::timeutil::now_stamp().replace("T", " ");
@@ -1070,4 +1136,144 @@ pub fn template_update(id: String, name: String, payload: serde_json::Value, db:
 #[tauri::command]
 pub fn template_delete(id: String, db: State<'_, Db>) -> AppResult<()> {
     db.write(|conn| crate::templates::remove(conn, &id))
+}
+
+// ---- 飞书集成（每日日志推草稿）----
+
+/// 授权状态：配没配凭证、授没授权、授权用户、令牌到期、日志文件夹名。
+#[tauri::command]
+pub fn feishu_status(app: AppHandle) -> AppResult<crate::feishu::FeishuStatus> {
+    crate::feishu::status(&app)
+}
+
+/// 发起浏览器授权（本地回环回调收授权码）。命令立刻返回，结果走 feishu-auth-changed 事件。
+#[tauri::command(async)]
+pub fn feishu_authorize(app: AppHandle) -> AppResult<()> {
+    crate::feishu::start_authorize(&app)
+}
+
+/// 解除授权：删掉本地令牌文件。飞书侧的应用授权要用户自己在开放平台管理。
+#[tauri::command]
+pub fn feishu_disconnect(app: AppHandle) -> AppResult<()> {
+    crate::feishu::disconnect(&app)
+}
+
+/// 推送一篇日志：个人云空间的日志文件夹里导入一篇新文档（仅自己可见 = 草稿）。
+/// 网络调用是阻塞的，丢到阻塞线程池里跑，别占异步运行时的工作线程。
+#[tauri::command(async)]
+pub async fn feishu_push_daily_log(
+    app: AppHandle,
+    day: String,
+    title: String,
+    markdown: String,
+) -> AppResult<crate::feishu::PushOutcome> {
+    if !crate::timeutil::is_date(&day) {
+        return Err(AppError::Msg("日期格式不对".into()));
+    }
+    tauri::async_runtime::spawn_blocking(move || crate::feishu::push_daily_log(&app, &day, &title, &markdown))
+        .await
+        .map_err(|_| AppError::Msg("推送任务没有跑完，请重试".into()))?
+}
+
+/// 日志插图：图片拷进数据目录（daily-log-images/<day>/），返回 markdown 占位符。
+#[tauri::command]
+pub fn daily_log_image_add(day: String, paths: Vec<String>, app: AppHandle) -> AppResult<Vec<String>> {
+    if !crate::timeutil::is_date(&day) {
+        return Err(AppError::Msg("日期格式不对".into()));
+    }
+    let dir = crate::datapath::resolve(&app)
+        .join("daily-log-images")
+        .join(&day);
+    std::fs::create_dir_all(&dir)?;
+    let mut placeholders = Vec::new();
+    for p in &paths {
+        let src = std::path::Path::new(p);
+        let ext = src
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|| "png".into());
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+            return Err(AppError::Msg("只支持 PNG/JPG/WebP 图片".into()));
+        }
+        let size = src.metadata()?.len();
+        if size > 10 * 1024 * 1024 {
+            return Err(AppError::Msg("图片不能超过 10MB".into()));
+        }
+        let name = format!("{}.{}", uuid::Uuid::new_v4().simple(), ext);
+        std::fs::copy(src, dir.join(&name))?;
+        placeholders.push(format!("litedo-log:{name}"));
+    }
+    Ok(placeholders)
+}
+
+/// 打开一个网页链接（飞书文档链接用）。
+#[tauri::command]
+pub fn feishu_open_url(url: String) -> AppResult<()> {
+    crate::feishu::open_url(&url)
+}
+
+// ---- 每日日志 ----
+
+/// 收集某天的工作内容素材（完成 + 计划），拼模板由前端做。
+#[tauri::command]
+pub fn daily_log_collect(day: String, db: State<'_, Db>) -> AppResult<Vec<crate::daily_log::CollectedRow>> {
+    if !crate::timeutil::is_date(&day) {
+        return Err(AppError::Msg("日期格式不对".into()));
+    }
+    db.read(|conn| crate::daily_log::collect(conn, &day))
+}
+
+#[tauri::command]
+pub fn daily_log_get(day: String, db: State<'_, Db>) -> AppResult<Option<crate::daily_log::DailyLogRecord>> {
+    db.read(|conn| crate::daily_log::get(conn, &day))
+}
+
+/// 保存正文。feishu_* 传 null 表示保持原值（编辑不该抹掉推送记录）。
+#[tauri::command]
+pub fn daily_log_save(
+    day: String,
+    markdown: String,
+    feishu_url: Option<String>,
+    feishu_token: Option<String>,
+    pushed_at: Option<String>,
+    db: State<'_, Db>,
+) -> AppResult<crate::daily_log::DailyLogRecord> {
+    if !crate::timeutil::is_date(&day) {
+        return Err(AppError::Msg("日期格式不对".into()));
+    }
+    db.write(|conn| crate::daily_log::save(conn, &day, &markdown, feishu_url, feishu_token, pushed_at))
+}
+
+#[tauri::command]
+pub fn daily_log_list(db: State<'_, Db>) -> AppResult<Vec<crate::daily_log::DailyLogRecord>> {
+    db.read(|conn| crate::daily_log::list(conn, 60))
+}
+
+/// 删除某天的本地日志存档（不影响已推送的飞书文档），当天的插图文件一并清掉。
+#[tauri::command]
+pub fn daily_log_remove(day: String, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+    if !crate::timeutil::is_date(&day) {
+        return Err(AppError::Msg("日期格式不对".into()));
+    }
+    db.write(|conn| crate::daily_log::remove(conn, &day))?;
+    let image_dir = crate::datapath::resolve(&app).join("daily-log-images").join(&day);
+    if image_dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&image_dir);
+    }
+    Ok(())
+}
+
+/// 打开或隐藏每日日志窗口。
+#[tauri::command(async)]
+pub fn daily_log_toggle(app: AppHandle) -> AppResult<bool> {
+    crate::daily_log_window::open(&app)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn daily_log_hide(window: WebviewWindow) -> AppResult<()> {
+    if window.label() == crate::daily_log_window::LABEL {
+        crate::daily_log_window::hide(&window)?;
+    }
+    Ok(())
 }

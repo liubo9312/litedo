@@ -35,6 +35,9 @@ import type {
   TodoPatch,
   TodoView,
   DockState,
+  DailyLogCollected,
+  DailyLogRecord,
+  FeishuStatus,
 } from '../types'
 
 /** 命令失败时 reject 出来的是一句中文说明（见 Rust 端的 AppError） */
@@ -194,6 +197,22 @@ export const api = {
     groupPin: (id: string, pinned: boolean) => call<void>('note_group_set_pinned', { id, pinned }),
     /** 便签页签拖动排序 */
     reorder: (ids: string[]) => call<void>('notes_reorder', { ids }),
+    /** 复制便签（整份拷贝，标题加"副本"） */
+    duplicate: (id: string) => call<Note>('notes_duplicate', { id }),
+    /** 隐藏锁：标记/解除 */
+    setLocked: (id: string, locked: boolean) => call<void>('notes_set_locked', { id, locked }),
+  },
+  privacy: {
+    /** 是否已设置过隐藏锁密码 */
+    status: () => call<boolean>('privacy_lock_status'),
+    setup: (password: string) => call<void>('privacy_lock_setup', { password }),
+    verify: (password: string) => call<boolean>('privacy_lock_verify', { password }),
+    /** 解除：清密码 + 全部便签解锁 */
+    clear: (password: string) => call<void>('privacy_lock_clear', { password }),
+  },
+  files: {
+    /** 前端拼好的纯文本落盘（便签导出等） */
+    exportText: (path: string, content: string) => call<void>('export_text_file', { path, content }),
   },
   searchExport: {
     /** 打开检索和导出窗口 */
@@ -236,6 +255,34 @@ export const api = {
     /** 透明度 0 到 1，返回存下来的值 */
     setOpacity: (value: number) => call<number>('calendar_set_opacity', { value }),
     setPinned: (value: boolean) => call<boolean>('calendar_set_pinned', { value }),
+  },
+  feishu: {
+    /** 授权状态：配没配凭证、授没授权 */
+    status: () => call<FeishuStatus>('feishu_status'),
+    /** 弹浏览器授权（本地回环回调），结果走 feishu-auth-changed 事件 */
+    authorize: () => call<void>('feishu_authorize'),
+    disconnect: () => call<void>('feishu_disconnect'),
+    /** 推送一篇日志：飞书个人云空间新建文档（仅自己可见 = 草稿）；含图自动走 docx */
+    pushLog: (day: string, title: string, markdown: string) =>
+      call<{ url: string; token: string }>('feishu_push_daily_log', { day, title, markdown }),
+    /** 打开网页链接（飞书文档） */
+    openUrl: (url: string) => call<void>('feishu_open_url', { url }),
+  },
+  dailyLog: {
+    /** 打开或收起每日日志窗口 */
+    toggle: () => call<boolean>('daily_log_toggle'),
+    hide: () => call<void>('daily_log_hide'),
+    /** 收集某天的素材（完成 + 计划），拼模板在前端 */
+    collect: (day: string) => call<DailyLogCollected[]>('daily_log_collect', { day }),
+    get: (day: string) => call<DailyLogRecord | null>('daily_log_get', { day }),
+    /** 保存正文；feishu_* 传 null 保持原值（不抹推送记录） */
+    save: (record: { day: string; markdown: string; feishuUrl: string | null; feishuToken: string | null; pushedAt: string | null }) =>
+      call<DailyLogRecord>('daily_log_save', { ...record }),
+    list: () => call<DailyLogRecord[]>('daily_log_list'),
+    /** 删除某天的本地存档（不影响已推送的飞书文档），插图文件一并清 */
+    remove: (day: string) => call<void>('daily_log_remove', { day }),
+    /** 插入图片：拷进数据目录，返回 markdown 占位符（litedo-log: 文件名） */
+    addImages: (day: string, paths: string[]) => call<string[]>('daily_log_image_add', { day, paths }),
   },
   app: {
     quit: () => call<void>('app_quit'),

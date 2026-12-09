@@ -33,6 +33,8 @@ pub struct Note {
     pub archived: bool,
     /// 附件元数据 JSON（L-17）：[{name, size}]
     pub attachments: String,
+    /// 隐藏锁：锁上的便签要输密码才能看内容
+    pub locked: bool,
 }
 
 /// 附件元数据（L-17）
@@ -81,10 +83,11 @@ fn map_note(row: &rusqlite::Row) -> rusqlite::Result<Note> {
         show_side: row.get::<_, i64>("show_side")? != 0,
         archived: row.get::<_, i64>("archived")? != 0,
         attachments: row.get("attachments")?,
+        locked: row.get::<_, i64>("locked")? != 0,
     })
 }
 
-const NOTE_COLS: &str = "id, kind, title, content, tag_ids, pinned, topmost, deleted_at, created_at, updated_at, group_id, show_side, archived, attachments";
+const NOTE_COLS: &str = "id, kind, title, content, tag_ids, pinned, topmost, deleted_at, created_at, updated_at, group_id, show_side, archived, attachments, locked";
 
 /// 全部未删除便签，置顶在前、更新时间倒序。
 pub fn list(conn: &Connection) -> AppResult<Vec<Note>> {
@@ -652,6 +655,97 @@ pub fn attachments_of(conn: &Connection, note_id: &str) -> AppResult<Vec<AttachM
         .query_row("SELECT attachments FROM notes WHERE id = ?1", params![note_id], |r| r.get(0))
         .map_err(|_| AppError::Msg("便签不存在".into()))?;
     Ok(serde_json::from_str(&json).unwrap_or_default())
+}
+
+/// 复制便签（对齐原版右键"复制"）：正文/标签/分组/时间轴记录/记录关联整份拷贝，
+/// 标题加"副本"，不上侧边；附件文件由命令层（commands.rs）连目录一起拷。
+pub fn duplicate(conn: &Connection, source_id: &str, created_at: &str) -> AppResult<Note> {
+    let source = get(conn, source_id)?.ok_or_else(|| AppError::Msg("便签不存在".into()))?;
+    let copied_id = new_id();
+    let title = if source.title.trim().is_empty() {
+        String::from("副本")
+    } else {
+        format!("{} 副本", source.title.trim())
+    };
+    conn.execute(
+        "INSERT INTO notes (id, kind, title, content, tag_ids, pinned, topmost, group_id, show_side, archived, attachments, locked, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, ?6, 0, 0, ?7, 0, ?8, ?8)",
+        params![
+            copied_id,
+            source.kind,
+            title,
+            source.content,
+            serde_json::to_string(&source.tags)?,
+            source.group_id,
+            source.attachments,
+            created_at
+        ],
+    )?;
+    // 复制 note_tags（标签关联在另一张表）
+    conn.execute(
+        "INSERT OR IGNORE INTO note_tags (note_id, tag_id)
+         SELECT ?1, tag_id FROM note_tags WHERE note_id = ?2",
+        params![copied_id, source_id],
+    )?;
+    // 复制时间轴记录（新记录 id），旧的→新的映射留给关联表
+    let mut id_map: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, happened_at, content, remind_at, created_at, archived
+             FROM note_records WHERE note_id = ?1 ORDER BY happened_at",
+        )?;
+        let rows = stmt.query_map(params![source_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (old_record_id, happened_at, content, remind_at, record_created, archived) = row?;
+            let record_id = new_id(); // timeutil::new_id 函数没被遮蔽，这里安全
+            conn.execute(
+                "INSERT INTO note_records (id, note_id, happened_at, content, remind_at, created_at, archived)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![record_id, copied_id, happened_at, content, remind_at, record_created, archived],
+            )?;
+            id_map.push((old_record_id, record_id));
+        }
+    }
+    // 记录的关联映射到新记录 id 上
+    for (old_record_id, record_id) in &id_map {
+        let mut stmt = conn.prepare(
+            "SELECT target_type, target_id, created_at FROM note_record_links WHERE record_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![old_record_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let links: Vec<(String, String, String)> = rows.flatten().collect();
+        for (target_type, target_id, link_created) in links {
+            conn.execute(
+                "INSERT OR IGNORE INTO note_record_links (record_id, target_type, target_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![record_id, target_type, target_id, link_created],
+            )?;
+        }
+    }
+    get(conn, &copied_id)?.ok_or_else(|| AppError::Msg("复制便签失败".into()))
+}
+
+/// 隐藏锁：标记/解除某张便签的锁定。
+pub fn set_locked(conn: &Connection, note_id: &str, locked: bool) -> AppResult<()> {
+    conn.execute(
+        "UPDATE notes SET locked = ?1, updated_at = ?2 WHERE id = ?3",
+        params![locked as i64, crate::timeutil::now_stamp(), note_id],
+    )?;
+    Ok(())
 }
 
 pub fn attachments_set(conn: &Connection, note_id: &str, list: &[AttachMeta]) -> AppResult<()> {

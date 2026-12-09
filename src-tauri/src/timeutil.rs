@@ -19,6 +19,15 @@ pub fn is_date(s: &str) -> bool {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
 }
 
+/// 日期字符串加减 N 天（YYYY-MM-DD 进出）。解析失败按今天算，调用方一般刚校验过。
+pub fn day_offset(day: &str, offset: i64) -> String {
+    NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .unwrap_or_else(|_| today())
+        .checked_add_signed(chrono::Duration::days(offset))
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| day.to_string())
+}
+
 pub fn is_time(s: &str) -> bool {
     NaiveTime::parse_from_str(s, "%H:%M").is_ok()
 }

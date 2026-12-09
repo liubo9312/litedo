@@ -58,6 +58,7 @@ const overdueAsk = ref(false)
 let askTimer: number | undefined
 let clock: number | undefined
 let collapseTimer: number | undefined
+let dailyLogTimer: number | undefined
 let unlistenMove: UnlistenFn | undefined
 const unlisteners: UnlistenFn[] = []
 
@@ -292,8 +293,33 @@ onMounted(async () => {
   scheduleOverdueAsk()
   reminderTimer = window.setInterval(reminderTick, 60_000)
   void reminderTick()
+  dailyLogTimer = window.setInterval(dailyLogTick, 60_000)
+  void dailyLogTick()
   void autoCheckUpdate()
 })
+
+/**
+ * 日终提醒写日志（设置 → 飞书 → 每日日志）：到点弹一次，当天不重复；
+ * 正在弹其他提醒或弹层时这一轮先跳过，下一分钟再看。
+ */
+async function dailyLogTick() {
+  try {
+    const current = settings.current
+    if (!current?.dailyLogRemind || !ready.value) return
+    const now = new Date()
+    const today = todayString()
+    if (current.dailyLogRemindedOn === today) return
+    const [h, m] = (current.dailyLogRemindTime || '18:00').split(':').map(Number)
+    if (now.getHours() * 60 + now.getMinutes() < (h || 18) * 60 + (m || 0)) return
+    if (reminderTodo.value || overdueAsk.value || document.querySelector('.dialog, .popover, .menu, .list-dialog')) return
+    await settings.patch({ dailyLogRemindedOn: today })
+    ui.notify('该写今天的工作日志了', '去生成', async () => {
+      await api.dailyLog.toggle()
+    }, 'edit')
+  } catch {
+    // 设置没就绪就下轮再看
+  }
+}
 
 /**
  * “每天询问”（F-06）：打开面板时每天弹一次，问完（或关掉）当天不再问，重开软件也一样。
@@ -346,6 +372,7 @@ onUnmounted(() => {
   window.clearTimeout(collapseTimer)
   window.clearTimeout(askTimer)
   window.clearInterval(reminderTimer)
+  window.clearInterval(dailyLogTimer)
   unlisteners.forEach((unlisten) => unlisten())
   document.removeEventListener('mouseout', onMouseOut)
   document.removeEventListener('pointermove', onPointerMove)

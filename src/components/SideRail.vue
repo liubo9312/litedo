@@ -16,6 +16,8 @@ import { useTodos } from '../stores/todos'
 import type { Note, NoteGroup } from '../types'
 import Icon from './Icon.vue'
 import NoteCreateDialog from './NoteCreateDialog.vue'
+import PrivacyLockDialog from './PrivacyLockDialog.vue'
+import { duplicateNote, exportNoteText } from '../lib/noteActions'
 
 const props = withDefaults(defineProps<{ side?: 'left' | 'right' | 'top'; floating?: boolean }>(), { side: 'left', floating: false })
 
@@ -208,6 +210,65 @@ const badge = computed(() => {
 const widthMenu = ref<{ x: number; y: number } | null>(null)
 /** 页签右键菜单（本次更新）：便签库可隐藏；隐藏后在其他页签的菜单里恢复；分组页签可收起 */
 const tabMenu = ref<{ x: number; y: number; kind: 'library' | 'group' | 'note' | 'list' | 'other'; id?: string } | null>(null)
+// ---- 右键菜单补充（对齐原版）：复制 / 移动到分组 / 导出 / 隐藏锁 ----
+const privacyDlg = ref<null | { mode: 'setup' | 'verify' | 'clear'; noteId?: string }>(null)
+
+function currentMenuNote() {
+  const id = tabMenu.value?.id
+  return id ? notes.notes.find((n) => n.id === id) ?? null : null
+}
+
+async function menuDuplicateNote() {
+  const note = currentMenuNote()
+  tabMenu.value = null
+  if (note) await duplicateNote(note)
+}
+
+async function menuExportNote() {
+  const note = currentMenuNote()
+  tabMenu.value = null
+  if (note) await exportNoteText(note)
+}
+
+async function menuMoveToGroup(groupId: string | null) {
+  const id = tabMenu.value?.id
+  tabMenu.value = null
+  if (!id) return
+  await ui.perform(async () => {
+    await api.notes.setGroup(id, groupId)
+    await notes.load()
+  })
+}
+
+/** 隐藏锁：上锁（首次先设密码）；解锁（要输密码） */
+async function menuToggleLock() {
+  const note = currentMenuNote()
+  if (!note) return
+  if (note.locked) {
+    tabMenu.value = null
+    privacyDlg.value = { mode: 'verify', noteId: note.id }
+    return
+  }
+  const configured = await api.privacy.status().catch(() => false)
+  if (!configured) {
+    tabMenu.value = null
+    privacyDlg.value = { mode: 'setup', noteId: note.id }
+    return
+  }
+  tabMenu.value = null
+  await ui.perform(() => api.notes.setLocked(note.id, true))
+}
+
+function onPrivacyDone() {
+  const { mode, noteId } = privacyDlg.value ?? {}
+  privacyDlg.value = null
+  void (async () => {
+    if (mode === 'setup' && noteId) await ui.perform(() => api.notes.setLocked(noteId, true))
+    if (mode === 'verify' && noteId) await ui.perform(() => api.notes.setLocked(noteId, false))
+    if (mode === 'clear') ui.notify('隐藏锁已解除，所有便签已解锁')
+    await notes.load()
+  })()
+}
 let liveWidth: number | null = null
 
 const RAIL_MIN = 44
@@ -547,6 +608,7 @@ onUnmounted(() => notes.stop())
       <button class="rail-menu-item" @click="resetWidth">恢复默认宽度</button>
     </div>
     <NoteCreateDialog v-if="createOpen" @close="createOpen = false" @created="onCreated" />
+    <PrivacyLockDialog v-if="privacyDlg" :mode="privacyDlg.mode" @done="onPrivacyDone" @close="privacyDlg = null" />
     <div v-if="tabMenu" class="rail-menu" :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }">
       <button v-if="tabMenu.kind === 'library'" class="rail-menu-item" @click="hideLibrary">隐藏便签库</button>
       <button v-if="tabMenu.kind === 'group'" class="rail-menu-item" @click="unpinGroup">从侧边收起</button>
@@ -554,8 +616,14 @@ onUnmounted(() => notes.stop())
       <button v-if="tabMenu.kind === 'group' || tabMenu.kind === 'note' || tabMenu.kind === 'list'" class="rail-menu-item" @click="menuRename">重命名</button>
       <template v-if="tabMenu.kind === 'note'">
         <button class="rail-menu-item" @click="menuTogglePin">{{ currentNotePinned ? '取消置顶' : '置顶' }}</button>
+        <button class="rail-menu-item" @click="menuDuplicateNote">复制</button>
         <button class="rail-menu-item" title="从侧边收起，便签保留在便签库里" @click="menuNoteToLibrary">收起到便签库</button>
         <button class="rail-menu-item" @click="menuArchiveNote">归档</button>
+        <button class="rail-menu-item" @click="menuExportNote">导出</button>
+        <button class="rail-menu-item" @click="menuToggleLock">{{ currentMenuNote()?.locked ? '解除隐藏锁' : '隐藏锁' }}</button>
+        <p class="rail-menu-hint">移动到分组</p>
+        <button class="rail-menu-item" @click="menuMoveToGroup(null)">未分组</button>
+        <button v-for="g in notes.groups" :key="g.id" class="rail-menu-item" @click="menuMoveToGroup(g.id)">{{ g.name }}</button>
         <button class="rail-menu-item danger" @click="menuDeleteNote">删除</button>
       </template>
       <button v-if="tabMenu.kind !== 'library' && settings.current?.libraryHidden" class="rail-menu-item" @click="restoreLibrary">恢复便签库</button>
@@ -690,6 +758,12 @@ onUnmounted(() => notes.stop())
 
 .resize-handle.right {
   right: 4px;
+}
+
+.rail-menu-hint {
+  margin: 4px 4px 0;
+  color: var(--text-3);
+  font-size: 10.5px;
 }
 
 .rail-menu {

@@ -9,12 +9,14 @@
 // L-18 链接：选中文字弹小窗填地址，仅 HTTP/HTTPS。
 // L-20 便签内查找：Ctrl+F 或工具栏，Custom Highlight 高亮，不改动正文。
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { api, messageOf } from '../lib/api'
 import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import type { Note, NoteRecord, Tag, RecordLink, RecordLinkInput, Todo, TodoView } from '../types'
 import ColorPicker from './ColorPicker.vue'
 import NoteArchiveDialog from './NoteArchiveDialog.vue'
+import PrivacyLockDialog from './PrivacyLockDialog.vue'
 import DateTimePickDialog from './DateTimePickDialog.vue'
 import Icon from './Icon.vue'
 
@@ -25,6 +27,43 @@ const ui = useUi()
 const notes = useNotes()
 
 const note = ref<Note | null>(null)
+
+// ---- 隐藏锁（privacy-lock）：锁定时整页遮罩，输密码解锁；本窗口会话内记住已解锁的便签 ----
+const unlockedNotes = new Set<string>()
+const privacyDlg = ref<null | { mode: 'verify' | 'clear' }>(null)
+const noteLocked = computed(() => !!note.value?.locked)
+const noteUnlocked = computed(() => !noteLocked.value || (!!note.value && unlockedNotes.has(note.value.id)))
+
+// 别的窗口（或本便签被菜单上锁/解锁）改了数据：只回读锁定标记，别覆盖正在编辑的内容
+let unlistenTodosForLock: UnlistenFn | undefined
+
+async function refreshLockedFlag() {
+  if (!props.noteId) return
+  try {
+    const fresh = await api.notes.getById(props.noteId)
+    if (note.value && fresh) note.value.locked = fresh.locked
+  } catch {
+    // 下次事件再试
+  }
+}
+
+function onPrivacyDone() {
+  const mode = privacyDlg.value?.mode
+  privacyDlg.value = null
+  if (mode === 'verify' && note.value) unlockedNotes.add(note.value.id)
+  if (mode === 'clear') {
+    void (async () => {
+      unlockedNotes.clear()
+      await load()
+      useNotesSafe().load()
+      ui.notify('隐藏锁已解除，所有便签已解锁')
+    })()
+  }
+}
+
+function useNotesSafe() {
+  return useNotes()
+}
 const editorEl = ref<HTMLElement | null>(null)
 const toolbarEl = ref<HTMLElement | null>(null)
 const saveState = ref<'' | 'saving' | 'saved'>('')
@@ -1142,6 +1181,8 @@ async function save() {
 onMounted(() => {
   // 右键格式菜单：点外面就关（菜单自己 mousedown.stop 不受影响）
   document.addEventListener('mousedown', closeRecMenuOnDoc)
+  // 隐藏锁：别的窗口给这张便签上/解锁时，回读锁定标记（只动 locked，不碰正在编辑的内容）
+  void listen('todos-changed', () => void refreshLockedFlag()).then((fn) => (unlistenTodosForLock = fn))
   void loadRecLinks()
   window.clearTimeout(saveTimer)
   window.clearTimeout(retryTimer)
@@ -1154,6 +1195,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  unlistenTodosForLock?.()
   document.removeEventListener('mousedown', closeRecMenuOnDoc)
   document.removeEventListener('mousedown', closeRecPickerOnDoc)
   window.clearTimeout(saveTimer)
@@ -1350,7 +1392,7 @@ function recordIsHtml(content: string): boolean {
 /** 白名单净化：只留格式标签，去掉脚本/事件属性；记录内容会 v-html 显示，必须过这道 */
 function sanitizeRecHtml(html: string): string {
   const doc = new DOMParser().parseFromString(html, 'text/html')
-  const keep = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'S', 'UL', 'OL', 'LI', 'BR', 'DIV', 'P', 'A', 'SPAN', 'FONT'])
+  const keep = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'S', 'UL', 'OL', 'LI', 'BR', 'DIV', 'P', 'A', 'SPAN', 'FONT', 'IMG', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH'])
   const walk = (node: Element): Node[] => {
     const out: Node[] = []
     for (const child of Array.from(node.childNodes)) {
@@ -1370,7 +1412,21 @@ function sanitizeRecHtml(html: string): string {
       if (tag === 'A') {
         const href = el.getAttribute('href') ?? ''
         if (/^https?:\/\//i.test(href)) clone.setAttribute('href', href)
+      } else if (tag === 'IMG') {
+        const src = el.getAttribute('src') ?? ''
+        // 只放行 base64 图片和远程图，其他一律剥掉 src（IMG 不带 src 就不显示）
+        if (/^data:image\/(png|jpe?g|webp);base64,/i.test(src) || /^https?:\/\//i.test(src)) {
+          clone.setAttribute('src', src)
+          clone.setAttribute('style', 'max-width:100%')
+        }
+      } else if (tag === 'TD' || tag === 'TH') {
+        for (const attr of ['colspan', 'rowspan']) {
+          const value = el.getAttribute(attr) ?? ''
+          if (/^\d{1,3}$/.test(value)) clone.setAttribute(attr, value)
+        }
       } else if (tag === 'SPAN' || tag === 'FONT') {
+        const attach = el.getAttribute('data-attach') ?? ''
+        if (attach) clone.setAttribute('data-attach', attach.slice(0, 200))
         const color = el.style.color || el.getAttribute('color') || ''
         const lh = el.style.lineHeight || ''
         const weight = el.style.fontWeight || ''
@@ -1405,6 +1461,81 @@ function syncRecInput() {
   const which = activeRecEditor.value ?? 'composer'
   if (which === 'edit') editRecContent.value = editRecContentEl.value?.innerHTML ?? ''
   else recContent.value = recContentEl.value?.innerHTML ?? ''
+}
+
+// ---- 记录编辑器插入（对齐原版右键"插入"子菜单）：图片 base64 / 附件 chip / 表格 ----
+function recEscapeAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function recTouchAfterInsert() {
+  syncRecInput()
+  recMenuSub.value = ''
+  recMenu.value = null
+}
+
+/** 插入图片：PNG/JPEG/WebP ≤10MB，base64 直接进记录正文（同 doc 便签） */
+async function recInsertImage() {
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const picked = await open({ title: '插入图片', multiple: false, filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] })
+  if (!picked || Array.isArray(picked)) return
+  const bytes = await import('@tauri-apps/plugin-fs').then((fs) => fs.readFile(picked))
+  if (bytes.byteLength > 10 * 1024 * 1024) {
+    ui.notify('图片不能超过 10MB')
+    return
+  }
+  const ext = picked.toLowerCase().split('.').pop() ?? 'png'
+  const mime = ext === 'jpg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png'
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  recExec('insertImage', `data:${mime};base64,${btoa(binary)}`)
+  recTouchAfterInsert()
+}
+
+/** 插入附件：文件进便签附件目录（复用 L-17），记录里留可点的附件条 */
+async function recInsertAttachment() {
+  if (!note.value) return
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const picked = await open({ title: '插入附件', multiple: true })
+  if (!picked) return
+  const paths = Array.isArray(picked) ? picked : [picked]
+  let added: { name: string; size: number }[]
+  try {
+    added = await api.notes.attachmentAdd(note.value.id, paths)
+  } catch (error) {
+    ui.notify(messageOf(error))
+    return
+  }
+  void loadAttachments()
+  for (const item of added) {
+    recExec('insertHTML', `<span class="rec-attach" data-attach="${recEscapeAttr(item.name)}">${attachIcon(item.name)} ${recEscapeAttr(item.name)}</span>&nbsp;`)
+  }
+  recTouchAfterInsert()
+}
+
+/** 插入表格：3×3 起步，单元格可直接输入 */
+function recInsertTable() {
+  const row = '<tr>' + '<td><br></td>'.repeat(3) + '</tr>'
+  recExec('insertHTML', `<table class="rec-table"><tbody>${row.repeat(3)}</tbody></table><p><br></p>`)
+  recTouchAfterInsert()
+}
+
+/** 渲染区点附件条 = 打开文件 */
+function onRecContentClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  const chip = target?.closest?.('.rec-attach') as HTMLElement | null
+  if (!chip || !note.value) return
+  const name = chip.getAttribute('data-attach') ?? ''
+  if (name) void openAttachment(name)
+}
+
+/** 右键菜单里的"添加关联"：只在编辑已保存记录时可用 */
+function menuAddLinkFromMenu() {
+  const recordId = recMenu.value?.recordId
+  if (!recordId) return
+  recMenuSub.value = ''
+  recMenu.value = null
+  openRecPicker(recordId)
 }
 
 /** 新建记录默认带项目符号（对齐原版编辑框里的 •） */
@@ -1642,9 +1773,10 @@ async function saveEditRecord() {
 </script>
 
 <template>
-  <div class="note-doc">
+  <div class="note-doc" :class="{ locked: noteLocked && !noteUnlocked }">
     <header class="head">
-      <input v-if="note" v-model="note.title" class="title" placeholder="便签名称" @input="scheduleSave" />
+      <input v-if="note && !(noteLocked && !noteUnlocked)" v-model="note.title" class="title" placeholder="便签名称" @input="scheduleSave" />
+      <span v-else-if="note" class="title locked-title">🔒 {{ note.title || '无标题' }}</span>
       <span class="save-state">{{ saveState === 'saving' ? '保存中' : saveState === 'saved' ? '已保存' : '' }}</span>
       <button class="head-btn" title="本地历史（最近 48 个版本）" @click="openHistory">⏱</button>
       <button class="head-btn" title="在独立窗口打开" @click="emit('openWindow')">⧉</button>
@@ -2032,7 +2164,7 @@ async function saveEditRecord() {
                     {{ record.happenedAt.slice(11, 16) }}
                   </span>
                   <!-- 记录内容是纯文本，**加粗** 在渲染时转粗体；先转义再替换，内容不会被当成 HTML 执行 -->
-                  <p class="rec-content" v-html="renderRecord(record.content)"></p>
+                  <p class="rec-content" v-html="renderRecord(record.content)" @click="onRecContentClick"></p>
                   <span v-if="linksOf(record.id).length" class="rec-links">
                     <button
                       v-for="link in linksOf(record.id)"
@@ -2073,7 +2205,7 @@ async function saveEditRecord() {
               <Icon v-if="record.remindAt" name="bell" :size="10" />
               {{ record.happenedAt.slice(5, 16) }}
             </span>
-            <p class="rec-content" v-html="renderRecord(record.content)"></p>
+            <p class="rec-content" v-html="renderRecord(record.content)" @click="onRecContentClick"></p>
             <template v-if="!recArchivedView">
               <button class="rec-gen" title="生成待办" @click="genTodo(record)"><Icon name="check" :size="12" /></button>
               <button class="rec-edit" title="编辑记录" @click="startEditRecord(record)"><Icon name="edit" :size="12" /></button>
@@ -2134,10 +2266,10 @@ async function saveEditRecord() {
           <button class="rfm-row" @click="recMenuSub = recMenuSub === 'insert' ? '' : 'insert'">插入 <span class="rfm-key">›</span></button>
           <div v-if="recMenuSub === 'insert'" class="rfm-flyout" @mousedown.stop.prevent>
             <button v-if="recMenu?.recordId" class="rfm-row" @click="genTodoFromMenu">生成待办</button>
-            <button class="rfm-row" disabled title="后续提供">图片</button>
-            <button class="rfm-row" disabled title="后续提供">附件</button>
-            <button class="rfm-row" disabled title="后续提供">表格</button>
-            <button class="rfm-row" disabled title="后续提供">添加关联</button>
+            <button class="rfm-row" @click="recInsertImage">图片</button>
+            <button class="rfm-row" @click="recInsertAttachment">附件</button>
+            <button class="rfm-row" @click="recInsertTable">表格</button>
+            <button v-if="recMenu?.recordId" class="rfm-row" @click="menuAddLinkFromMenu">添加关联</button>
           </div>
         </div>
       </div>
@@ -2161,11 +2293,102 @@ async function saveEditRecord() {
         @close="whenDlg = ''"
       />
     </template>
+
+    <!-- 隐藏锁遮罩：锁定时盖住全部内容，输密码解锁 -->
+    <div v-if="noteLocked && !noteUnlocked" class="lock-overlay">
+      <div class="lock-box">
+        <span class="lock-icon">🔒</span>
+        <p class="lock-title">{{ note?.title || '无标题' }}</p>
+        <p class="lock-hint">此便签已开启隐藏锁</p>
+        <button class="lock-btn" @click="privacyDlg = { mode: 'verify' }">输入密码查看</button>
+        <button class="lock-clear" @click="privacyDlg = { mode: 'clear' }">解除隐藏锁（清除密码）</button>
+      </div>
+    </div>
+    <PrivacyLockDialog v-if="privacyDlg" :mode="privacyDlg.mode" :title="note?.title || ''" @done="onPrivacyDone" @close="privacyDlg = null" />
   </div>
 </template>
 
 <style scoped>
+.lock-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: var(--surface-panel);
+}
+
+.note-doc.locked {
+  overflow: hidden;
+}
+
+.lock-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 18px 22px;
+  border: 1px solid var(--line);
+  border-radius: calc(12px * var(--scale));
+  background: var(--surface-raised);
+}
+
+.lock-icon {
+  font-size: 26px;
+}
+
+.lock-title {
+  margin: 0;
+  color: var(--text-1);
+  font-size: calc(13px * var(--scale));
+  font-weight: 600;
+}
+
+.lock-hint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: calc(10.5px * var(--scale));
+}
+
+.lock-btn {
+  height: calc(26px * var(--scale));
+  padding: 0 calc(14px * var(--scale));
+  border: 1px solid var(--line);
+  border-radius: calc(7px * var(--scale));
+  color: var(--text-2);
+  font-size: calc(11px * var(--scale));
+}
+
+.lock-btn:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+
+.lock-clear {
+  border: 0;
+  color: var(--text-3);
+  font-size: calc(10px * var(--scale));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.lock-clear:hover {
+  color: var(--danger);
+}
+
+.locked-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: calc(13px * var(--scale));
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .note-doc {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -3219,6 +3442,47 @@ async function saveEditRecord() {
   color: var(--text-1);
   font-size: 12px;
   white-space: pre-wrap;
+}
+
+/* 记录里的图片/表格/附件条（v-html 注入的内容要 :deep 才吃得准） */
+.rec-content :deep(img) {
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+.rec-content :deep(table),
+.rec-input.rich :deep(table) {
+  margin: 4px 0;
+  border-collapse: collapse;
+}
+
+.rec-content :deep(td),
+.rec-content :deep(th),
+.rec-input.rich :deep(td),
+.rec-input.rich :deep(th) {
+  min-width: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--line-strong);
+  font-size: 12px;
+}
+
+.rec-content :deep(.rec-attach),
+.rec-input.rich :deep(.rec-attach) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.rec-content :deep(.rec-attach:hover) {
+  color: var(--accent-strong);
+  border-color: var(--accent);
 }
 
 .rec-del,

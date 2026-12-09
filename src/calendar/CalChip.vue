@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 紧凑模式的待办色块（本次更新，月/周视图共用）：状态内置配色、小完成圈、点击进编辑。
 // 配色不开放自定义：已完成灰 / 逾期红 / 时间段蓝 / 今天到期橙 / 普通青绿。
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { Todo } from '../types'
 import { titleToPlain } from '../lib/titleFormat'
 import { todayString } from '../lib/date'
@@ -13,6 +13,20 @@ const props = defineProps<{ todo: Todo; day?: string }>()
 
 const cal = useCalendar()
 const ui = useUi()
+
+// 拖动武装延迟（同 CalTask）：色块是单击进编辑，draggable 常驻时手抖一下单击就被拖动吃掉
+const dragArmed = ref(false)
+let armTimer = 0
+
+function armDrag() {
+  disarmDrag()
+  armTimer = window.setTimeout(() => (dragArmed.value = true), 150)
+}
+
+function disarmDrag() {
+  window.clearTimeout(armTimer)
+  dragArmed.value = false
+}
 
 /** 拖动改期（同 CalTask 的 O-11）：放进身份和来源日期，同时记进模块变量 */
 function onDragStart(event: DragEvent) {
@@ -77,11 +91,14 @@ const titleText = computed(() => `${props.todo.startTime ? `${props.todo.startTi
     :class="{ done: todo.done }"
     :style="{ background: bg }"
     :title="titleText"
-    draggable="true"
+    :draggable="dragArmed"
+    @mousedown="armDrag"
+    @mouseup="disarmDrag"
+    @mouseleave="disarmDrag"
     @dragstart="onDragStart"
     @dragover.stop="onChipDragOver"
     @drop.stop="onChipDrop"
-    @dragend.stop="setDraggingChip(null)"
+    @dragend.stop="setDraggingChip(null); disarmDrag()"
     @click.stop="ui.openEditor(todo)"
     @contextmenu.prevent.stop="ui.openMenu($event, todo)">
     <button

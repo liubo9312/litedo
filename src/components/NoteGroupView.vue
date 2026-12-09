@@ -6,7 +6,9 @@ import { api } from '../lib/api'
 import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import Icon from './Icon.vue'
+import PrivacyLockDialog from './PrivacyLockDialog.vue'
 import type { Note } from '../types'
+import { duplicateNote, exportNoteText } from '../lib/noteActions'
 
 const props = defineProps<{ groupId: string }>()
 
@@ -29,6 +31,42 @@ function openNoteMenu(event: MouseEvent, note: Note) {
     el.style.left = `${Math.min(Math.max(6, event.clientX), maxX)}px`
     el.style.top = `${Math.min(Math.max(6, event.clientY), maxY)}px`
   })
+}
+
+// ---- 复制/导出/隐藏锁（对齐原版右键，共用动作在 noteActions）----
+const privacyDlg = ref<null | { mode: 'setup' | 'verify' | 'clear'; noteId?: string }>(null)
+
+async function menuDuplicate(note: Note) {
+  await duplicateNote(note)
+}
+
+async function menuExport(note: Note) {
+  await exportNoteText(note)
+}
+
+async function menuToggleLock(note: Note) {
+  if (note.locked) {
+    privacyDlg.value = { mode: 'verify', noteId: note.id }
+    return
+  }
+  const configured = await api.privacy.status().catch(() => false)
+  if (!configured) {
+    privacyDlg.value = { mode: 'setup', noteId: note.id }
+    return
+  }
+  await ui.perform(() => api.notes.setLocked(note.id, true))
+  await notes.load()
+}
+
+function onPrivacyDone() {
+  const { mode, noteId } = privacyDlg.value ?? {}
+  privacyDlg.value = null
+  void (async () => {
+    if (mode === 'setup' && noteId) await ui.perform(() => api.notes.setLocked(noteId, true))
+    if (mode === 'verify' && noteId) await ui.perform(() => api.notes.setLocked(noteId, false))
+    if (mode === 'clear') ui.notify('隐藏锁已解除，所有便签已解锁')
+    await notes.load()
+  })()
 }
 
 function closeNoteMenu() {
@@ -293,11 +331,15 @@ async function toggleSide(note: Note) {
       <div ref="noteMenuEl" v-if="noteMenu" class="gv-menu" :style="{ left: `${noteMenu.x}px`, top: `${noteMenu.y}px` }" @mousedown.stop>
         <button class="gv-menu-item" @click="open(noteMenu.note); closeNoteMenu()">打开</button>
         <button class="gv-menu-item" @click="menuRename(noteMenu.note, noteMenu.x, noteMenu.y)">重命名</button>
+        <button class="gv-menu-item" @click="menuDuplicate(noteMenu.note); closeNoteMenu()">复制</button>
         <button class="gv-menu-item" @click="menuRemoveFromGroup(noteMenu.note); closeNoteMenu()">移除分组</button>
+        <button class="gv-menu-item" @click="menuExport(noteMenu.note); closeNoteMenu()">导出</button>
+        <button class="gv-menu-item" @click="menuToggleLock(noteMenu.note); closeNoteMenu()">{{ noteMenu.note.locked ? '解除隐藏锁' : '隐藏锁' }}</button>
         <button class="gv-menu-item" @click="menuArchive(noteMenu.note); closeNoteMenu()">归档</button>
         <button class="gv-menu-item danger" @click="menuDelete(noteMenu.note)">删除</button>
       </div>
     </Teleport>
+    <PrivacyLockDialog v-if="privacyDlg" :mode="privacyDlg.mode" @done="onPrivacyDone" @close="privacyDlg = null" />
     <!-- 重命名输入（原地） -->
     <Teleport to="body">
       <div v-if="renaming && renameTarget" class="gv-rename" :style="{ left: `${renameMenuPos.x}px`, top: `${renameMenuPos.y}px` }" @mousedown.stop>

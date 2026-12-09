@@ -3,11 +3,14 @@
 // 便签还没有，便签栏灰置；导出的是当时的内容副本（V-05）。
 import { computed, onMounted, ref } from 'vue'
 import { api, messageOf } from '../lib/api'
+import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 import Icon from '../components/Icon.vue'
 import Toast from '../components/Toast.vue'
 
 const ui = useUi()
+// 新窗口铁律：先 settings.load() 挂主题变量（不调 = 整窗白底无样式）
+const settings = useSettings()
 
 const search = ref('')
 const start = ref('')
@@ -151,6 +154,7 @@ async function openFolder() {
 
 onMounted(async () => {
   document.title = '检索和导出'
+  await settings.load()
   await runSearch()
   try {
     tags.value = await api.tags.list()

@@ -5,7 +5,7 @@ import { draggingChip, setDraggingChip } from './dragState'
 // 日历格子里的一条待办（CL-02、CL-04）：完成圈、优先级色点、标题、时间。
 // 格子里不显示提醒图标，悬浮时能看到（CL-08）。
 // 时间显示规则（O-04）：时间点在标题右侧；当天时间段在标题下方左对齐；跨日时段只在第一天显示开始时分。
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { Todo } from '../types'
 import { useCalendar } from '../stores/calendar'
 import { timeOf } from '../lib/date'
@@ -16,6 +16,22 @@ const cal = useCalendar()
 const ui = useUi()
 
 const priorityClass = (priority: number) => ['', 'high', 'medium', 'low'][priority] ?? ''
+
+// 拖动武装延迟（同 QuadrantView 的修复）：draggable 常驻时，双击的手抖 1~2px 就被当成拖动，
+// 第二次点击被吞、dblclick 不触发——日历里"双击编辑有时没反应"的根因。
+// 改成按住 150ms 才武装 draggable：快速点击/双击永不触发拖动，按住再拖照常。
+const dragArmed = ref(false)
+let armTimer = 0
+
+function armDrag() {
+  disarmDrag()
+  armTimer = window.setTimeout(() => (dragArmed.value = true), 150)
+}
+
+function disarmDrag() {
+  window.clearTimeout(armTimer)
+  dragArmed.value = false
+}
 const remindTime = () => timeOf(props.todo.remindAt)
 
 /** 拖到同一天的另一条待办上（本次更新）：在该天内部调整先后顺序。
@@ -89,12 +105,15 @@ const timeBelow = computed(() => {
   <div
     class="task"
     :class="{ done: todo.done, compact }"
-    draggable="true"
+    :draggable="dragArmed"
     :title="remindTime() ? `${todo.title} · 提醒 ${remindTime()}` : todo.title"
+    @mousedown="armDrag"
+    @mouseup="disarmDrag"
+    @mouseleave="disarmDrag"
     @dragstart="onDragStart"
     @dragover.stop="onChipDragOver"
     @drop.stop="onChipDrop"
-    @dragend.stop="setDraggingChip(null)"
+    @dragend.stop="setDraggingChip(null); disarmDrag()"
     @dblclick.stop="ui.openEditor(todo)"
     @contextmenu.prevent.stop="ui.openMenu($event, todo)"
   >

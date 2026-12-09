@@ -215,6 +215,7 @@ function previewDot(skin: Skin) {
       <p class="menu-group">快速操作</p>
       <button class="menu-item" @click="ui.perform(() => api.searchExport.open()); close()"><Icon name="search" />检索和导出</button>
       <button class="menu-item" @click="weeklyOpen = true; close()"><Icon name="book" />本周归纳</button>
+      <button class="menu-item" @click="ui.perform(() => api.dailyLog.toggle()); close()"><Icon name="edit" />每日日志</button>
       <button class="menu-item" @click="ui.perform(() => api.calendar.toggle()); close()"><Icon name="calendar" />日历视图</button>
       <button class="menu-item" disabled title="便签就绪后提供"><Icon name="lock" />锁定已解锁便签</button>
       <p class="menu-group">整理与管理</p>

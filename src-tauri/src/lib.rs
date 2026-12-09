@@ -4,9 +4,13 @@ mod calendar;
 mod settings_window;
 mod tags_window;
 mod commands;
+mod daily_log;
+mod daily_log_window;
 mod datapath;
+mod docx;
 mod db;
 mod error;
+mod feishu;
 mod fonts;
 mod lists;
 mod notes;
@@ -136,6 +140,13 @@ pub fn run() {
             commands::template_update,
             commands::template_delete,
             commands::notes_reorder,
+            commands::notes_duplicate,
+            commands::notes_set_locked,
+            commands::privacy_lock_setup,
+            commands::privacy_lock_verify,
+            commands::privacy_lock_clear,
+            commands::privacy_lock_status,
+            commands::export_text_file,
             commands::export_readable,
             commands::consume_recovery_notice,
             commands::open_data_dir,
@@ -155,6 +166,19 @@ pub fn run() {
             commands::calendar_hide,
             commands::calendar_set_opacity,
             commands::calendar_set_pinned,
+            commands::feishu_status,
+            commands::feishu_authorize,
+            commands::feishu_disconnect,
+            commands::feishu_push_daily_log,
+            commands::feishu_open_url,
+            commands::daily_log_collect,
+            commands::daily_log_get,
+            commands::daily_log_save,
+            commands::daily_log_list,
+            commands::daily_log_remove,
+            commands::daily_log_image_add,
+            commands::daily_log_toggle,
+            commands::daily_log_hide,
         ])
         .setup(|app| {
             // 数据目录：便携模式（exe 旁有 LiteDo.portable）时用 exe 旁的 data，否则系统 AppData

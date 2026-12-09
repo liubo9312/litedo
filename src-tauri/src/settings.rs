@@ -374,6 +374,14 @@ fn default_expand_mode() -> String {
     "hover".into()
 }
 
+fn default_feishu_folder() -> String {
+    String::from("工作日志")
+}
+
+fn default_log_remind_time() -> String {
+    String::from("18:00")
+}
+
 impl Default for CalendarSettings {
     fn default() -> Self {
         Self {
@@ -521,6 +529,27 @@ pub struct Settings {
     pub quadrant: QuadrantSettings,
     /// 待办日期归属（F-08）
     pub date_attribution: DateAttribution,
+    /// 飞书自建应用的 App ID/Secret（每日日志推草稿用）
+    #[serde(default)]
+    pub feishu_app_id: String,
+    #[serde(default)]
+    pub feishu_app_secret: String,
+    /// 日志在飞书云空间落的文件夹名（根目录下，没有会自动建）
+    #[serde(default = "default_feishu_folder")]
+    pub feishu_folder: String,
+    /// 日终提醒写日志：到点弹一次（当天只提醒一次）
+    #[serde(default)]
+    pub daily_log_remind: bool,
+    #[serde(default = "default_log_remind_time")]
+    pub daily_log_remind_time: String,
+    /// 最近一次弹出日志提醒的日期（当天不重复提醒）
+    #[serde(default)]
+    pub daily_log_reminded_on: Option<String>,
+    /// 隐藏锁（privacy-lock）：存 salt 和 SHA256 校验值，不存明文密码；两个都空 = 没启用
+    #[serde(default)]
+    pub privacy_salt: String,
+    #[serde(default)]
+    pub privacy_verifier: String,
     pub window: WindowState,
     pub calendar: CalendarSettings,
 }
@@ -577,6 +606,14 @@ impl Default for Settings {
             onboarded: false,
             data_loc_asked: false,
             quadrant: QuadrantSettings::default(),
+            feishu_app_id: String::new(),
+            feishu_app_secret: String::new(),
+            feishu_folder: default_feishu_folder(),
+            daily_log_remind: false,
+            daily_log_remind_time: default_log_remind_time(),
+            daily_log_reminded_on: None,
+            privacy_salt: String::new(),
+            privacy_verifier: String::new(),
             window: WindowState::default(),
             calendar: CalendarSettings::default(),
         }
@@ -640,6 +677,18 @@ impl Settings {
             colors.check()?;
         }
         self.shortcuts.check()?;
+        if self.feishu_app_id.chars().count() > 100 || self.feishu_app_secret.chars().count() > 200 {
+            return fail("飞书应用凭证太长");
+        }
+        if self.feishu_folder.trim().is_empty() || self.feishu_folder.chars().count() > 50 {
+            return fail("飞书日志文件夹名要在 1 到 50 个字之间");
+        }
+        if !crate::timeutil::is_time(&self.daily_log_remind_time) {
+            return fail("日志提醒时间的格式不对");
+        }
+        if self.privacy_salt.chars().count() > 128 || self.privacy_verifier.chars().count() > 128 {
+            return fail("隐藏锁的校验数据不合法");
+        }
         if let Some(color) = &self.font_color {
             let ok = color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit());
             if !ok {
@@ -653,6 +702,60 @@ impl Settings {
     pub fn is_collapsed(&self) -> bool {
         self.window.collapsed
     }
+}
+
+// ---- 隐藏锁（privacy-lock，对齐原版 privacy-lock-v1）----
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    let out = hasher.finalize();
+    out.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 隐私锁是否已设置密码。
+pub fn privacy_configured(settings: &Settings) -> bool {
+    !settings.privacy_salt.is_empty() && !settings.privacy_verifier.is_empty()
+}
+
+/// 首次设置密码（已设置过会拒绝，改密要先解除）。
+pub fn privacy_setup(conn: &Connection, password: &str) -> AppResult<()> {
+    let trimmed = password.trim();
+    if trimmed.chars().count() < 4 {
+        return fail("隐私锁密码至少 4 位");
+    }
+    if trimmed.chars().count() > 50 {
+        return fail("隐私锁密码最长 50 位");
+    }
+    let mut current = load(conn)?;
+    if privacy_configured(&current) {
+        return fail("已设置过隐藏锁密码，要改动请先解除隐藏锁");
+    }
+    current.privacy_salt = crate::timeutil::new_id();
+    current.privacy_verifier = sha256_hex(&format!("{}:{trimmed}", current.privacy_salt));
+    save(conn, &current)
+}
+
+/// 校验密码。
+pub fn privacy_verify(conn: &Connection, password: &str) -> bool {
+    let ok = load(conn).map(|s| {
+        privacy_configured(&s) && s.privacy_verifier == sha256_hex(&format!("{}:{}", s.privacy_salt, password.trim()))
+    });
+    ok.unwrap_or(false)
+}
+
+/// 解除隐私锁：清掉密码和所有便签的锁定标记。
+pub fn privacy_clear(conn: &Connection, password: &str) -> AppResult<()> {
+    if !privacy_verify(conn, password) {
+        return fail("密码不对");
+    }
+    let mut current = load(conn)?;
+    current.privacy_salt = String::new();
+    current.privacy_verifier = String::new();
+    save(conn, &current)?;
+    conn.execute("UPDATE notes SET locked = 0", [])?;
+    Ok(())
 }
 
 pub fn load(conn: &Connection) -> AppResult<Settings> {

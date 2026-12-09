@@ -2,11 +2,16 @@
 // 独立便签窗口（L-24）：同一份 NoteDocument 在单独窗口里编辑。
 // 原便签保留并同步（同一数据库写穿）；两个窗口改同一张便签时，后保存的会提示“另一窗口已更新”。
 // 可置顶；关窗口不影响便签。
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import NoteDocument from './components/NoteDocument.vue'
+import { useSettings } from './stores/settings'
 
 const noteId = (window as unknown as { __LITEDO_NOTE_ID?: string }).__LITEDO_NOTE_ID ?? new URLSearchParams(location.search).get('noteId') ?? ''
 const top = ref(false)
+// 新窗口铁律：先 settings.load() 挂主题变量（不调 = 整窗白底无样式）
+const settings = useSettings()
+
+onMounted(() => settings.load())
 
 async function toggleTop() {
   const { getCurrentWindow } = await import('@tauri-apps/api/window')

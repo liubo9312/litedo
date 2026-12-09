@@ -8,7 +8,8 @@
     "settings-window",
     "tag-manager",
     "search-export",
-    "note-*"
+    "note-*",
+    "daily-log"
   ],
   "permissions": [
     "core:default",

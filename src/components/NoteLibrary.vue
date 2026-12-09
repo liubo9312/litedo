@@ -9,6 +9,8 @@ import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import type { Note, NoteGroup } from '../types'
 import NoteCreateDialog from './NoteCreateDialog.vue'
+import PrivacyLockDialog from './PrivacyLockDialog.vue'
+import { duplicateNote, exportNoteText } from '../lib/noteActions'
 
 const notes = useNotes()
 const { target: tpTarget } = usePanelTeleport()
@@ -160,9 +162,53 @@ async function deleteGroup(group: NoteGroup) {
 
 // ---- 便签卡右键菜单（本次更新，对齐原版）：置顶/侧边/移动到分组/归档/删除 ----
 const noteMenu = ref<{ x: number; y: number; note: Note } | null>(null)
+const privacyDlg = ref<null | { mode: 'setup' | 'verify' | 'clear'; noteId?: string }>(null)
 
 function openNoteMenu(event: MouseEvent, note: Note) {
   noteMenu.value = { x: Math.min(event.clientX, window.innerWidth - 180), y: event.clientY, note }
+}
+
+async function nmDuplicate() {
+  const n = noteMenu.value?.note
+  noteMenu.value = null
+  if (n) await duplicateNote(n)
+}
+
+async function nmExport() {
+  const n = noteMenu.value?.note
+  noteMenu.value = null
+  if (n) await exportNoteText(n)
+}
+
+/** 隐藏锁：上锁（首次先设密码）/ 解锁（输密码） */
+async function nmToggleLock() {
+  const n = noteMenu.value?.note
+  if (!n) return
+  if (n.locked) {
+    noteMenu.value = null
+    privacyDlg.value = { mode: 'verify', noteId: n.id }
+    return
+  }
+  const configured = await api.privacy.status().catch(() => false)
+  if (!configured) {
+    noteMenu.value = null
+    privacyDlg.value = { mode: 'setup', noteId: n.id }
+    return
+  }
+  noteMenu.value = null
+  await ui.perform(() => api.notes.setLocked(n.id, true))
+  await reload()
+}
+
+function onPrivacyDone() {
+  const { mode, noteId } = privacyDlg.value ?? {}
+  privacyDlg.value = null
+  void (async () => {
+    if (mode === 'setup' && noteId) await ui.perform(() => api.notes.setLocked(noteId, true))
+    if (mode === 'verify' && noteId) await ui.perform(() => api.notes.setLocked(noteId, false))
+    if (mode === 'clear') ui.notify('隐藏锁已解除，所有便签已解锁')
+    await reload()
+  })()
 }
 
 function closeNoteMenu(event: MouseEvent) {
@@ -381,7 +427,7 @@ async function sideAll(show: boolean) {
             <span class="card-ic">{{ n.kind === 'timeline' ? '⏱' : '📦' }}</span>
             <span class="card-body">
               <span class="card-title">{{ n.title || '无标题' }}</span>
-              <span class="card-sub">{{ preview(n) }}</span>
+              <span class="card-sub">{{ n.locked ? '🔒 已开启隐藏锁' : preview(n) }}</span>
             </span>
             <span class="archive-ops">
               <button @click="unarchiveNote(n)">恢复</button>
@@ -422,7 +468,7 @@ async function sideAll(show: boolean) {
           <button class="switch card-switch" :class="{ on: n.showSide }" :title="n.showSide ? '侧边收起' : '侧边显示'" @click.stop="setSide(n, !n.showSide)"><i /></button>
           <span class="card-body" @click.stop="openNote(n)">
             <span class="card-title"><span class="card-ic">{{ n.kind === 'timeline' ? '⏱' : '📝' }}</span>{{ n.title || '无标题' }}</span>
-            <span v-if="cardMode === 'titleContent'" class="card-sub">{{ preview(n) }}</span>
+            <span v-if="cardMode === 'titleContent'" class="card-sub">{{ n.locked ? '🔒 已开启隐藏锁' : preview(n) }}</span>
           </span>
         </label>
         <p v-if="!ungrouped.length" class="none">这里还没有便签</p>
@@ -444,7 +490,10 @@ async function sideAll(show: boolean) {
     <!-- 便签卡右键菜单（本次更新） -->
     <div v-if="noteMenu" class="lib-menu" :style="{ left: `${noteMenu.x}px`, top: `${noteMenu.y}px` }">
       <button class="lib-menu-item" @click="nmPin">{{ noteMenu.note.pinned ? '取消置顶' : '置顶' }}</button>
+      <button class="lib-menu-item" @click="nmDuplicate">复制</button>
       <button class="lib-menu-item" @click="nmSide">{{ noteMenu.note.showSide ? '从侧边收起' : '在侧边显示' }}</button>
+      <button class="lib-menu-item" @click="nmExport">导出</button>
+      <button class="lib-menu-item" @click="nmToggleLock">{{ noteMenu.note.locked ? '解除隐藏锁' : '隐藏锁' }}</button>
       <button class="lib-menu-item" @click="nmArchive">归档</button>
       <button class="lib-menu-item danger" @click="nmTrash">删除</button>
       <div class="menu-sep" />
@@ -455,6 +504,7 @@ async function sideAll(show: boolean) {
 
     <!-- 新建便签（共享弹窗） -->
     <NoteCreateDialog v-if="createOpen" @close="createOpen = false" @created="onCreated" />
+    <PrivacyLockDialog v-if="privacyDlg" :mode="privacyDlg.mode" @done="onPrivacyDone" @close="privacyDlg = null" />
 
     <!-- 新建分组（挂进面板：不压页签栏，见 NoteCreateDialog） -->
     <Teleport :to="tpTarget">

@@ -219,6 +219,21 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (record_id, target_type, target_id)
     );
     ",
+    // 19：每日日志本地存档（推飞书前先留底）：按天一行，推送结果随行记
+    "
+    CREATE TABLE IF NOT EXISTS daily_logs (
+        day TEXT PRIMARY KEY,
+        markdown TEXT NOT NULL,
+        feishu_url TEXT,
+        feishu_token TEXT,
+        pushed_at TEXT,
+        updated_at TEXT NOT NULL
+    );
+    ",
+    // 20：便签隐藏锁（对齐原版 privacy-lock）：锁上的便签内容要输密码才能看
+    "
+    ALTER TABLE notes ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// 打开（或新建）数据库，并补齐到最新结构。
