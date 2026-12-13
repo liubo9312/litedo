@@ -658,6 +658,9 @@ const shellClass = computed(() => [
   --win-top: 0px;
   --win-right: 0px;
   --win-bottom: 0px;
+  /* 收起条只留页签当可点区域：顶部留白缩到刚够角标悬出（61px 的原留白是
+     一整段透明死区，会把后面的窗口挡得点不了）；页签高度变化由 restrip 跟着量 */
+  --rail-offset: calc(10px * var(--scale));
 }
 
 /* 行和列都写死。只写列的话，页签栏在右侧时网格会自动把面板排到下一行。 */

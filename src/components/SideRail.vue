@@ -5,7 +5,7 @@
 // 贴顶边缘时横着排在面板上方。圆角只在背离屏幕边缘的两个角上，展开和收起时形状不变。
 // 尺寸、字号、颜色都照原版的规则（见 docs/audit/04-样式对照.md 第二节）。
 // 便签部分后面做，这里先放待办、便签库和＋。
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { useCollections } from '../stores/collections'
 import { useDock } from '../stores/dock'
@@ -473,6 +473,13 @@ function groupOf(note: Note): NoteGroup | null {
 
 // 分组页签（本次更新）：便签库里“生成到侧边”的分组整块出现，点击直接看组内便签
 const groupTabs = computed(() => notes.groups.filter((g) => g.pinned))
+
+// 收起状态下页签数量或显隐变化（右键收起到便签库、归档、删除、隐藏/恢复便签库、调页签栏宽度）
+// 都会改变页签内容的高度：贴边条窗口要跟着缩放，不然下面留一段透明死区挡着别的窗口点不了
+const stripShape = computed(() => [lists.value.length, noteTabs.value.length, groupTabs.value.length, settings.current?.libraryHidden, settings.current?.tabCount, settings.current?.railWidth])
+watch(stripShape, () => {
+  if (dock.collapsed) dock.restrip()
+})
 
 // 新增便签弹窗（本次更新）：和便签库的新增便签同一个弹窗，可填名称/类型/分组
 const createOpen = ref(false)

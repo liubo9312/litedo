@@ -832,10 +832,16 @@ pub fn dock_state(app: AppHandle) -> AppResult<window::DockState> {
 }
 
 /// 收起（A-06 到 A-09）。“完全隐藏”时要新建感应条窗口，所以在线程池上跑。
-/// `strip_width`：顶部贴边时页签栏横着的宽度，由界面量好传进来。
+/// `strip_width`：顶部贴边时页签栏横着的宽度；`strip_height`：左右贴边时页签内容的高，都由界面量好传进来。
 #[tauri::command(async)]
-pub fn window_collapse(app: AppHandle, strip_width: Option<f64>) -> AppResult<window::DockState> {
-    window::collapse(&app, strip_width)
+pub fn window_collapse(app: AppHandle, strip_width: Option<f64>, strip_height: Option<f64>) -> AppResult<window::DockState> {
+    window::collapse(&app, strip_width, strip_height)
+}
+
+/// 收起后把贴边条窗口缩回页签内容那么高（多余的透明窗口会挡住桌面点不了）。
+#[tauri::command(async)]
+pub fn window_restrip(app: AppHandle, strip_width: Option<f64>, strip_height: Option<f64>) -> AppResult<()> {
+    window::restrip(&app, strip_width, strip_height)
 }
 
 /// 展开。贴边后鼠标移进来就会走到这里。标成 async：同步命令在主线程上跑，

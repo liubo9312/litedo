@@ -1192,6 +1192,7 @@ onMounted(() => {
   void api.fonts.list().then((list) => (fonts.value = list)).catch(() => {})
   document.addEventListener('mousedown', onDocMousedown)
   document.addEventListener('selectionchange', trackTable)
+  document.addEventListener('selectionchange', trackBlockFmt)
 })
 
 onUnmounted(() => {
@@ -1203,6 +1204,7 @@ onUnmounted(() => {
   closeFind()
   document.removeEventListener('mousedown', onDocMousedown)
   document.removeEventListener('selectionchange', trackTable)
+  document.removeEventListener('selectionchange', trackBlockFmt)
 })
 
 /** 格式工具栏（L-05/L-06 基础项）：document.execCommand 走 WebView2 内置行为 */
@@ -1245,6 +1247,14 @@ function onEditorKeydown(event: KeyboardEvent) {
   if (!sel || !sel.isCollapsed) return
   const block = getBlock(sel.anchorNode)
   if (!block) return
+  // 空引用行上回车 = 跳出引用（内核默认会续开一条引用，用户只能被关在里面）
+  const container = containerBlock(sel.anchorNode)
+  if (container?.tagName === 'BLOCKQUOTE' && caretOnBlankLine()) {
+    event.preventDefault()
+    unwrapWithCaret(container)
+    scheduleSave()
+    return
+  }
   const m = /^(#{1,3})\s*$/.exec(block.textContent ?? '')
   if (!m) return
   event.preventDefault()
@@ -1260,6 +1270,120 @@ function getBlock(node: Node | null): HTMLElement | null {
     cur = cur.parentElement
   }
   return editorEl.value
+}
+
+// ---- 引用/代码块的解壳（formatBlock 换不掉外层容器，内核只转内层块，引用样式留着去不掉）----
+
+/** 向上找光标所在的引用/代码块容器（最多到编辑器根） */
+function containerBlock(node: Node | null): HTMLElement | null {
+  let cur: Node | null = node
+  while (cur && cur !== editorEl.value) {
+    if (cur instanceof HTMLElement && (cur.tagName === 'BLOCKQUOTE' || cur.tagName === 'PRE')) return cur
+    cur = cur.parentElement
+  }
+  return null
+}
+
+/** 标题下拉跟随光标所在块：停在“正文”时再选“正文”不触发 change，看到的状态就是假的 */
+const blockFmt = ref('p')
+
+function trackBlockFmt() {
+  const sel = window.getSelection()
+  if (!sel || !sel.rangeCount || !editorEl.value?.contains(sel.anchorNode)) return
+  blockFmt.value = blockFormat(getBlock(sel.anchorNode))
+}
+
+/** 光标所在可视行是否为空行（引擎行边界算法，br/嵌套结构都算数；算完恢复光标） */
+function caretOnBlankLine(): boolean {
+  const sel = window.getSelection()
+  if (!sel || !sel.rangeCount || !sel.isCollapsed) return false
+  const modify = (sel as Selection & {
+    modify?: (alter: 'extend' | 'move', direction: 'backward' | 'forward' | 'left' | 'right', granularity: 'character' | 'line' | 'lineboundary' | 'word') => void
+  }).modify
+  if (!modify) return false
+  const orig = sel.getRangeAt(0).cloneRange()
+  modify.call(sel, 'extend', 'backward', 'lineboundary')
+  const blankBefore = !sel.toString().trim()
+  sel.removeAllRanges()
+  sel.addRange(orig)
+  if (!blankBefore) return false
+  modify.call(sel, 'extend', 'forward', 'lineboundary')
+  const blankAfter = !sel.toString().trim()
+  sel.removeAllRanges()
+  sel.addRange(orig)
+  return blankAfter
+}
+
+/** 解开块容器：子内容提升出来，行内内容包成 <p>，块级子节点（列表/表格等）原样带走 */
+function unwrapWithCaret(block: HTMLElement) {
+  const sel = window.getSelection()
+  const marker = document.createElement('span')
+  marker.setAttribute('data-ld-caret', '')
+  const useMarker = !!(sel && sel.rangeCount && sel.isCollapsed && block.contains(sel.anchorNode))
+  if (useMarker) sel.getRangeAt(0).insertNode(marker)
+  const frag = document.createDocumentFragment()
+  let inline: Node[] = []
+  const flush = () => {
+    if (!inline.length) return
+    const p = document.createElement('p')
+    for (const n of inline) p.appendChild(n)
+    frag.appendChild(p)
+    inline = []
+  }
+  for (const child of Array.from(block.childNodes)) {
+    const isBlockChild = child.nodeType === Node.ELEMENT_NODE && /^(P|DIV|H[1-3]|UL|OL|PRE|TABLE|BLOCKQUOTE)$/.test((child as Element).tagName)
+    if (isBlockChild) {
+      flush()
+      frag.appendChild(child)
+    } else {
+      inline.push(child)
+    }
+  }
+  flush()
+  if (!frag.childNodes.length) frag.appendChild(document.createElement('p'))
+  block.replaceWith(frag)
+  const restoreCaret = (point: Node, offset: number) => {
+    const r = document.createRange()
+    r.setStart(point, offset)
+    r.collapse(true)
+    sel?.removeAllRanges()
+    sel?.addRange(r)
+  }
+  const mk = editorEl.value?.querySelector('[data-ld-caret]')
+  if (mk) {
+    const parent = mk.parentElement
+    restoreCaret(parent ?? mk, Array.prototype.indexOf.call(parent?.childNodes ?? [], mk))
+    mk.remove()
+  } else {
+    const first = frag.firstChild
+    if (first) restoreCaret(first, 0)
+  }
+}
+
+/** 引用/代码块开关：光标已在里面 = 解开；在另一种容器里 = 先解旧壳再套新的 */
+function toggleContainer(tag: 'blockquote' | 'pre') {
+  editorEl.value?.focus()
+  const sel = window.getSelection()
+  if (!sel || !sel.rangeCount) return
+  const container = containerBlock(sel.anchorNode)
+  if (!container || container.tagName !== tag.toUpperCase()) {
+    if (container) unwrapWithCaret(container)
+    document.execCommand('formatBlock', false, tag)
+  } else {
+    unwrapWithCaret(container)
+  }
+  scheduleSave()
+}
+
+/** 块格式下拉：引用/代码块里选任何级别都先解壳，再套目标块 */
+function onBlockFmtPick(v: string) {
+  editorEl.value?.focus()
+  const sel = window.getSelection()
+  if (!sel || !sel.rangeCount) return
+  const container = containerBlock(sel.anchorNode)
+  if (container) unwrapWithCaret(container)
+  document.execCommand('formatBlock', false, v)
+  scheduleSave()
 }
 
 // ---- 时间轴便签的记录（M-01 基础版）----
@@ -1791,7 +1915,7 @@ async function saveEditRecord() {
         <button class="tb" title="下划线" @click="fmt('underline')"><u>U</u></button>
         <button class="tb" title="删除线" @click="fmt('strikeThrough')"><s>S</s></button>
         <span class="tb-sep" />
-        <select class="tb-select" title="标题等级" @change="fmt('formatBlock', ($event.target as HTMLSelectElement).value)">
+        <select class="tb-select" title="标题等级" :value="blockFmt" @change="onBlockFmtPick(($event.target as HTMLSelectElement).value)">
           <option value="p">正文</option>
           <option value="h1">标题 1</option>
           <option value="h2">标题 2</option>
@@ -1824,8 +1948,8 @@ async function saveEditRecord() {
         <button class="tb" title="无序列表" @click="fmt('insertUnorderedList')">•</button>
         <button class="tb" title="编号列表" @click="fmt('insertOrderedList')">1.</button>
         <button class="tb" title="复选框列表（勾选状态随便签保存）" @click="insertChecklist">☑</button>
-        <button class="tb" title="引用" @click="fmt('formatBlock', 'blockquote')">“”</button>
-        <button class="tb" title="代码块" @click="fmt('formatBlock', 'pre')">&lt;/&gt;</button>
+        <button class="tb" title="引用（再点一次取消）" @click="toggleContainer('blockquote')">“”</button>
+        <button class="tb" title="代码块（再点一次取消）" @click="toggleContainer('pre')">&lt;/&gt;</button>
         <button class="tb" title="分隔线" @click="insertHr"><b>—</b></button>
         <div class="tb-color-wrap">
           <button class="tb" title="插入表格（最多 10×10）" @click="tableOpen = !tableOpen">▦</button>

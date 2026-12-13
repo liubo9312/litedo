@@ -42,6 +42,8 @@ export const useDock = defineStore('dock', () => {
   function apply(next: DockState) {
     state.value = next
     pending.value = false
+    // 收起条的高度只有界面量得到：启动时、replane 广播回来时都在这里顺势校一遍
+    if (next.collapsed && next.mode === 'tab') restrip()
   }
 
   async function load() {
@@ -57,12 +59,31 @@ export const useDock = defineStore('dock', () => {
     return rail ? Math.ceil(rail.getBoundingClientRect().width) : undefined
   }
 
+  /** 左右贴边时页签内容的实际高度（逻辑像素）：收起后窗口只留这么高，
+   *  再往下是一段透明的窗口死区，会把后面的窗口挡得点不了。要在窗口缩小之前量。
+   *  只量页签栈首尾的跨度（与当前是收起还是展开布局无关，量的时候两种布局都可能出现），
+   *  再加 16px = 收起态顶部留白 10（.shell.collapsed 的 --rail-offset，够角标悬出）+ 底垫 6。 */
+  function railStripHeight(): number | undefined {
+    if (state.value.side !== 'left' && state.value.side !== 'right') return undefined
+    const rail = document.querySelector<HTMLElement>('.rail')
+    if (!rail) return undefined
+    let first = Infinity
+    let last = 0
+    for (const el of rail.querySelectorAll<HTMLElement>('.tab')) {
+      const rect = el.getBoundingClientRect()
+      first = Math.min(first, rect.top)
+      last = Math.max(last, rect.bottom)
+    }
+    if (!last) return undefined
+    return Math.ceil(last - first + 16)
+  }
+
   async function collapse() {
     if (collapsed.value) return
     pending.value = true
     state.value = { ...state.value, collapsed: true }
     try {
-      apply(await api.dock.collapse(topStripWidth()))
+      apply(await api.dock.collapse(topStripWidth(), railStripHeight()))
       // 刚收起的这一小段时间里不响应“移入就展开”：这时鼠标可能还没真正离开
       hoverLock = Date.now() + 650
     } catch (error) {
@@ -70,6 +91,21 @@ export const useDock = defineStore('dock', () => {
       pending.value = false
       useUi().notify(`收起失败：${error instanceof Error ? error.message : String(error)}`)
     }
+  }
+
+  /** 校准收起条窗口的高度。启动（Rust 端量不到，先按展开高度占位）、显示器配置变化
+   *  （replane 广播回来）、页签增删（SideRail 里 watch）之后都要来一遍。
+   *  界面还没画出来时量不到高度，等一拍重试几次。 */
+  let restripTimer: number | undefined
+  function restrip(retry = 0) {
+    window.clearTimeout(restripTimer)
+    const vertical = state.value.side === 'left' || state.value.side === 'right'
+    const height = railStripHeight()
+    if (vertical && !height && retry < 5) {
+      restripTimer = window.setTimeout(() => restrip(retry + 1), 300)
+      return
+    }
+    void api.dock.restrip(topStripWidth(), height).catch(() => {})
   }
 
   async function expand() {
@@ -105,5 +141,5 @@ export const useDock = defineStore('dock', () => {
     }
   })
 
-  return { state, docked, collapsed, railPosition, shellStyle, load, collapse, expand, expandOnHover }
+  return { state, docked, collapsed, railPosition, shellStyle, load, collapse, restrip, expand, expandOnHover }
 })

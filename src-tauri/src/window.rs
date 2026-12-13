@@ -91,7 +91,8 @@ pub fn create(app: &tauri::App, settings: &Settings) -> AppResult<WebviewWindow>
         match settings.dock_mode {
             DockMode::Tab => {
                 let full = (width, height);
-                place_at_edge(&window, settings.dock_side, strip_extent(settings.dock_side, full, None, settings.rail_width as f64))?
+                // 启动时界面还没加载、量不到内容高度（None 按展开高度占位），前端起来后会调 restrip 校准
+                place_at_edge(&window, settings.dock_side, strip_extent(settings.dock_side, full, None, settings.rail_width as f64, None))?
             }
             DockMode::Hidden => {
                 hide_as_strip(handle, &window, settings.dock_side)?;
@@ -99,6 +100,7 @@ pub fn create(app: &tauri::App, settings: &Settings) -> AppResult<WebviewWindow>
             }
         }
     }
+    sync_topmost(&window, settings)?;
     window.show()?;
     Ok(window)
 }
@@ -155,11 +157,15 @@ fn screen(window: &WebviewWindow) -> AppResult<Option<Screen>> {
     }))
 }
 
-/// 收起后还露在外面的那一条有多大（逻辑像素）：左右是页签栏的宽，顶部是页签栏横着的宽和高。
-fn strip_extent(side: DockSide, full: (f64, f64), strip_width: Option<f64>, rail_width: f64) -> (f64, f64) {
+/// 收起后还露在外面的那一条有多大（逻辑像素）：左右是页签栏的宽、页签内容的高，顶部是页签栏横着的宽和高。
+/// `strip_height` 是界面量出来的页签内容高度；量不到就按展开高度整条占位——
+/// 但那样页签下面会留一段透明的窗口死区，把后面的窗口挡得点不了，所以量得到的路径都要传。
+fn strip_extent(side: DockSide, full: (f64, f64), strip_width: Option<f64>, rail_width: f64, strip_height: Option<f64>) -> (f64, f64) {
     match side {
         // 页签栏宽度跟设置走（A-20 整列调整）
-        DockSide::Left | DockSide::Right => (rail_width.max(RAIL_WIDTH), full.1),
+        DockSide::Left | DockSide::Right => {
+            (rail_width.max(RAIL_WIDTH), strip_height.map(|h| h.max(RAIL_HEIGHT).min(full.1)).unwrap_or(full.1))
+        }
         DockSide::Top => {
             let width = strip_width.map(|value| sane(value, TOP_STRIP_WIDTH)).unwrap_or(TOP_STRIP_WIDTH);
             (width.max(RAIL_WIDTH), RAIL_HEIGHT)
@@ -198,6 +204,21 @@ pub fn place_at_edge(window: &WebviewWindow, side: DockSide, visible: (f64, f64)
     let position = PhysicalPosition::new(x, y);
     if window.outer_position()? != position {
         window.set_position(position)?;
+    }
+    // 摆完再量一次实际的贴边差：跨屏/改缩放时系统会在我们摆放之后再按建议矩形调整一次，
+    // 窗口会被挪离边缘几十像素（用户看到的“贴边没贴到边上”）。量到差就按差值补正，
+    // 两轮内收敛；收敛不了（一直在动的瞬态）就留着，等下一次事件再跑。
+    for _ in 0..2 {
+        let Some(gap) = edge_gap(window, side)? else { break };
+        if gap.abs() <= DOCKED_TOLERANCE {
+            break;
+        }
+        let Ok(actual) = window.outer_position() else { break };
+        let corrected = match side {
+            DockSide::Top => PhysicalPosition::new(actual.x, actual.y - gap),
+            DockSide::Left | DockSide::Right => PhysicalPosition::new(actual.x - gap, actual.y),
+        };
+        window.set_position(corrected)?;
     }
     Ok(())
 }
@@ -310,8 +331,8 @@ fn announce(handle: &AppHandle) -> AppResult<DockState> {
 }
 
 /// 收起（A-06 到 A-09）。展开时的大小先记下来。
-/// `strip_width` 是顶部贴边时页签栏横着的宽度，由界面量好传进来。
-pub fn collapse(handle: &AppHandle, strip_width: Option<f64>) -> AppResult<DockState> {
+/// `strip_width` 是顶部贴边时页签栏横着的宽度、`strip_height` 是左右贴边时页签内容的高，都由界面量好传进来。
+pub fn collapse(handle: &AppHandle, strip_width: Option<f64>, strip_height: Option<f64>) -> AppResult<DockState> {
     let window = main_window(handle)?;
     let mut settings = handle.state::<Db>().read(settings::load)?;
     if settings.is_collapsed() {
@@ -326,11 +347,34 @@ pub fn collapse(handle: &AppHandle, strip_width: Option<f64>) -> AppResult<DockS
         DockMode::Tab => place_at_edge(
             &window,
             settings.dock_side,
-            strip_extent(settings.dock_side, full, strip_width, settings.rail_width as f64),
+            strip_extent(settings.dock_side, full, strip_width, settings.rail_width as f64, strip_height),
         )?,
         DockMode::Hidden => hide_as_strip(handle, &window, settings.dock_side)?,
     }
+    sync_topmost(&window, &settings)?;
     announce(handle)
+}
+
+/// 收起状态下把贴边条窗口缩回页签内容那么高。窗口仍按展开高度占位的话，页签下面那段
+/// 透明窗口是死区，桌面和别的窗口都点不到（用户实锤：贴边条下面挡一片）。界面量好高度
+/// 传进来；启动、收起、页签增删、显示器配置变化（replane 广播）之后界面都会来校一遍。
+pub fn restrip(handle: &AppHandle, strip_width: Option<f64>, strip_height: Option<f64>) -> AppResult<()> {
+    let window = main_window(handle)?;
+    let settings = handle.state::<Db>().read(settings::load)?;
+    if !settings.is_collapsed() || settings.dock_mode != DockMode::Tab {
+        // 完全隐藏的感应条本来就是 3 像素，不用校
+        return Ok(());
+    }
+    let full = (
+        sane(settings.window.width, DEFAULT_WIDTH),
+        sane(settings.window.height, DEFAULT_HEIGHT),
+    );
+    place_at_edge(
+        &window,
+        settings.dock_side,
+        strip_extent(settings.dock_side, full, strip_width, settings.rail_width as f64, strip_height),
+    )?;
+    sync_topmost(&window, &settings)
 }
 
 /// 展开：窗口还原成记住的大小，贴在所选的边上。不抢焦点：鼠标碰一下页签就展开时，
@@ -354,6 +398,7 @@ pub fn expand(handle: &AppHandle) -> AppResult<DockState> {
     if !window.is_visible().unwrap_or(true) {
         window.show()?;
     }
+    sync_topmost(&window, &settings)?;
     announce(handle)
 }
 
@@ -369,6 +414,7 @@ pub fn reset(handle: &AppHandle) -> AppResult<DockState> {
         window.show()?;
     }
     dock_centered(&window, settings.dock_side)?;
+    sync_topmost(&window, &settings)?;
     announce(handle)
 }
 
@@ -458,7 +504,15 @@ pub fn settle(handle: &AppHandle) -> AppResult<()> {
 
 /// 让需要立刻生效的设置生效。
 pub fn apply(window: &WebviewWindow, settings: &Settings) -> AppResult<()> {
-    window.set_always_on_top(settings.always_on_top)?;
+    sync_topmost(window, settings)?;
+    Ok(())
+}
+
+/// 收起条必须置顶：贴边条的意义就是随时能碰到，普通 z 序在点了别的软件之后
+/// 就被按“最近使用”压到下面去了，条等于消失（用户实锤）。展开态跟设置走（alwaysOnTop）。
+/// 所有的收起/展开/校准/设置变更时机都要过一遍这里，别让状态错位。
+fn sync_topmost(window: &WebviewWindow, settings: &Settings) -> AppResult<()> {
+    window.set_always_on_top(settings.is_collapsed() || settings.always_on_top)?;
     Ok(())
 }
 
@@ -497,4 +551,63 @@ pub fn schedule_settle(handle: &AppHandle, label: &str) {
             _ => Ok(()),
         };
     });
+}
+
+/// DPI 变化（跨屏拖动、改显示缩放、热插拔显示器）的去抖计数器。跨屏拖动中会连着触发，
+/// 只处理停下之后的最后一下。不用 SaveCounter：重贴和记忆是两件事，别互相顶掉。
+static REPLANE_TICK: AtomicU64 = AtomicU64::new(0);
+
+/// 缓一拍再重贴：Windows 收到 DPI 变化后自己会先按建议矩形重排窗口，立刻重贴会跟它赛跑。
+pub fn schedule_replane(handle: &AppHandle) {
+    let ticket = REPLANE_TICK.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        if REPLANE_TICK.load(Ordering::SeqCst) != ticket {
+            return;
+        }
+        let _ = replane(&handle);
+    });
+}
+
+/// 显示器配置变过之后把面板按回所选的边。收起状态是重点：settle 对收起的窗口直接跳过，
+/// 系统把贴边条挪离边缘后就再也没人管了（“贴边没贴到边上”）。展开状态只在还贴着（或
+/// 就在边附近）时才扶正，别把用户故意拖到中间的面板绑架回边上。
+pub fn replane(handle: &AppHandle) -> AppResult<()> {
+    let window = main_window(handle)?;
+    let settings = handle.state::<Db>().read(settings::load)?;
+    if settings.is_collapsed() {
+        let full = (
+            sane(settings.window.width, DEFAULT_WIDTH),
+            sane(settings.window.height, DEFAULT_HEIGHT),
+        );
+        match settings.dock_mode {
+            // 高度测量值只有界面有（strip_height 传 None 先按展开高度占位），广播出去让界面来校
+            DockMode::Tab => {
+                place_at_edge(
+                    &window,
+                    settings.dock_side,
+                    strip_extent(settings.dock_side, full, None, settings.rail_width as f64, None),
+                )?
+            }
+            DockMode::Hidden => {
+                let rect = visible_rect(&window)?;
+                if let Some(screen) = screen(&window)? {
+                    sentinel::show(handle, settings.dock_side, rect, (screen.origin, screen.size))?;
+                }
+            }
+        }
+        let _ = announce(handle)?;
+        return Ok(());
+    }
+    let scale = window.scale_factor()?;
+    let near = matches!(
+        edge_gap(&window, settings.dock_side)?,
+        Some(gap) if gap.abs() <= (SNAP_DISTANCE as f64 * scale) as i32
+    );
+    if !near && !is_docked(&window, settings.dock_side)? {
+        return Ok(());
+    }
+    let (width, height) = current_size(&window, &settings);
+    place_at_edge(&window, settings.dock_side, (width, height))
 }

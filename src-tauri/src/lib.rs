@@ -154,6 +154,7 @@ pub fn run() {
             commands::settings_patch,
             commands::dock_state,
             commands::window_collapse,
+            commands::window_restrip,
             commands::window_expand,
             commands::window_hide,
             commands::window_reset_layout,
@@ -320,6 +321,11 @@ pub fn run() {
             // PN-26、CL-11：位置和大小改变后记住。
             WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                 window::schedule_settle(window.app_handle(), window.label())
+            }
+            // 显示器缩放变化（跨屏拖动、改缩放比例、热插拔）：系统重排完再把面板贴回所选的边，
+            // 收着的贴边条不重贴的话就停在离边几十像素的地方（“贴边没贴到边上”）。
+            WindowEvent::ScaleFactorChanged { .. } if window.label() == window::MAIN => {
+                window::schedule_replane(window.app_handle())
             }
             _ => {},
         })

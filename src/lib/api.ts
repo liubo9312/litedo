@@ -137,8 +137,10 @@ export const api = {
   },
   dock: {
     state: () => call<DockState>('dock_state'),
-    /** 收起。`stripWidth` 是顶部贴边时页签栏横着的宽度 */
-    collapse: (stripWidth?: number) => call<DockState>('window_collapse', { stripWidth }),
+    /** 收起。`stripWidth` 是顶部贴边时页签栏横着的宽度；`stripHeight` 是左右贴边时页签内容的高 */
+    collapse: (stripWidth?: number, stripHeight?: number) => call<DockState>('window_collapse', { stripWidth, stripHeight }),
+    /** 收起状态下把贴边条窗口缩回页签内容那么高（多余的透明窗口会挡住桌面点不了） */
+    restrip: (stripWidth?: number, stripHeight?: number) => call<void>('window_restrip', { stripWidth, stripHeight }),
     expand: () => call<DockState>('window_expand'),
     /** 恢复默认大小 480×680 并重新贴边 */
     resetLayout: () => call<DockState>('window_reset_layout'),
