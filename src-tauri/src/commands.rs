@@ -163,16 +163,17 @@ pub fn reminder_dismiss(id: String, remind_at: String, step_id: Option<String>, 
     Ok(())
 }
 
-/// “再提醒”：把待办的提醒时间挪到新的时刻。
+/// “再提醒”：把待办的提醒时间挪到新的时刻。remind_at 是弹窗带回来的原时刻
+/// （重复待办是按天拼出来的键，见 due_reminders），处理日志按它记。
 #[tauri::command]
-pub fn reminder_snooze(id: String, next_at: String, step_id: Option<String>, record_id: Option<String>, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+pub fn reminder_snooze(id: String, next_at: String, remind_at: Option<String>, step_id: Option<String>, record_id: Option<String>, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
     // 时间轴记录的提醒（本次更新）：挪记录上的提醒时刻
     if let Some(rid) = record_id {
         db.write(|conn| todos::snooze_record(conn, &rid, &next_at))?;
         todos_changed(&app);
         return Ok(());
     }
-    db.write(|conn| todos::snooze_reminder_for(conn, &id, step_id.as_deref(), &next_at))?;
+    db.write(|conn| todos::snooze_reminder_for(conn, &id, step_id.as_deref(), &next_at, remind_at.as_deref()))?;
     todos_changed(&app);
     Ok(())
 }

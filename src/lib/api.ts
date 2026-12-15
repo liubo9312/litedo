@@ -72,8 +72,8 @@ export const api = {
     remindersDue: () => call<RemindItem[]>('reminders_due'),
     dismissReminder: (id: string, remindAt: string, stepId?: string | null, recordId?: string | null) =>
       call<void>('reminder_dismiss', { id, remindAt, stepId: stepId ?? null, recordId: recordId ?? null }),
-    snoozeReminder: (id: string, nextAt: string, stepId?: string | null, recordId?: string | null) =>
-      call<void>('reminder_snooze', { id, nextAt, stepId: stepId ?? null, recordId: recordId ?? null }),
+    snoozeReminder: (id: string, nextAt: string, stepId?: string | null, recordId?: string | null, remindAt?: string | null) =>
+      call<void>('reminder_snooze', { id, nextAt, remindAt: remindAt ?? null, stepId: stepId ?? null, recordId: recordId ?? null }),
     remove: (id: string) => call<void>('todo_delete', { id }),
     restore: (id: string) => call<void>('todo_restore', { id }),
     purge: (id: string) => call<void>('todo_purge', { id }),

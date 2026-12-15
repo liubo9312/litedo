@@ -71,7 +71,7 @@ async function dismiss(item: RemindItem) {
 async function snooze(item: RemindItem, minutes: number) {
   busy.value = true
   try {
-    await ui.perform(() => api.todos.snoozeReminder(item.todoId, nextAt(minutes), item.stepId, item.recordId ?? null))
+    await ui.perform(() => api.todos.snoozeReminder(item.todoId, nextAt(minutes), item.stepId, item.recordId ?? null, item.remindAt))
     snoozeOpen.value = null
     await load()
     ui.notify('提醒已往后推')

@@ -190,6 +190,7 @@ const MIGRATIONS: &[&str] = &[
     INSERT INTO reminder_log_new (todo_id, remind_at, handled_at)
         SELECT todo_id, remind_at, handled_at FROM reminder_log;
     DROP TABLE reminder_log;
+    ALTER TABLE reminder_log_new RENAME TO reminder_log;
     ",
     // 16：时间轴记录归档（本次更新）：archived = 是否已归档（原时间轴下可查看/恢复）
     "
@@ -234,6 +235,20 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE notes ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
     ",
+    // 21：提醒投递记录自愈（本次更新）：迁移 15 的重建漏了最后一步改名——建 new→拷数据→
+    //     DROP 旧表，没把 new 改名回 reminder_log，跑过它的库只剩 reminder_log_new、没有
+    //     reminder_log，到点提醒每次查询都报「no such table: reminder_log」（2026-12-15
+    //     有用户的库实锤，表现=提醒全哑、铃铛永无角标）。已入库的存量库补不到 15 的改动，
+    //     在这里把 reminder_log 按最终形态补出来；_new 里的历史处理记录由 open() 里的
+    //     heal_reminder_log 搬回来再清掉。
+    "
+    CREATE TABLE IF NOT EXISTS reminder_log (
+        todo_id TEXT NOT NULL,
+        remind_at TEXT NOT NULL,
+        handled_at TEXT NOT NULL,
+        PRIMARY KEY (todo_id, remind_at)
+    );
+    ",
 ];
 
 /// 打开（或新建）数据库，并补齐到最新结构。
@@ -265,6 +280,28 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         }
     }
     tx.commit()?;
+    heal_reminder_log(conn)?;
+    Ok(())
+}
+
+/// 自愈（本次更新）：跑过漏了改名的迁移 15 的库，处理记录全留在 reminder_log_new 里。
+/// 迁移 21 已把 reminder_log 补建出来，这里把记录搬回来、清掉遗留的 _new 表。
+/// 每次启动查一次 sqlite_master，代价可忽略；搬数据失败也不拦启动（自愈尽力而为）。
+fn heal_reminder_log(conn: &Connection) -> AppResult<()> {
+    let stray: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reminder_log_new')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !stray {
+        return Ok(());
+    }
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO reminder_log (todo_id, remind_at, handled_at)
+         SELECT todo_id, remind_at, handled_at FROM reminder_log_new",
+        [],
+    );
+    let _ = conn.execute("DROP TABLE IF EXISTS reminder_log_new", []);
     Ok(())
 }
 

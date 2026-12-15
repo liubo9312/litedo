@@ -35,7 +35,7 @@ async function snooze10() {
   const target = new Date(Date.now() + 10 * 60_000)
   const pad = (n: number) => String(n).padStart(2, '0')
   const at = `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())} ${pad(target.getHours())}:${pad(target.getMinutes())}`
-  await api.todos.snoozeReminder(props.item.todoId, at, props.item.stepId, props.item.recordId ?? null)
+  await api.todos.snoozeReminder(props.item.todoId, at, props.item.stepId, props.item.recordId ?? null, props.item.remindAt)
   emit('done', true)
 }
 

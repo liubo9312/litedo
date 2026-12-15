@@ -423,6 +423,16 @@ fn norm_minute(at: &str) -> String {
     t.replace('T', " ")
 }
 
+/// 这一串时刻的提醒是否已经被处理过（键和 due_reminders 的拼法一致）。
+fn reminder_logged(conn: &Connection, todo_id: &str, remind_at: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM reminder_log WHERE todo_id = ?1 AND remind_at = ?2)",
+        params![todo_id, remind_at],
+        |row| row.get(0),
+    )
+    .unwrap_or(false)
+}
+
 /// 递归收集一条待办里到点的子任务提醒。
 /// 子任务的提醒日志键为「todo_id::step_id」，避免和顶层提醒、同时刻的其他子任务互相干扰。
 fn collect_step_reminders(
@@ -467,10 +477,11 @@ pub fn due_reminders(conn: &Connection) -> AppResult<Vec<RemindItem>> {
     let now = norm_minute(&Local::now().format("%Y-%m-%d %H:%M").to_string());
     let mut out: Vec<RemindItem> = Vec::new();
 
-    // 顶层待办的提醒
+    // 顶层待办的提醒（非重复；重复待办单独按天拼键，见下面一块）
     let rows = query(
         conn,
         "t.deleted_at IS NULL AND t.is_done = 0 AND t.remind_at IS NOT NULL
+            AND IFNULL(t.repeat_rule, '') = ''
             AND replace(substr(t.remind_at, 1, 16), 'T', ' ') <= ?1
             AND NOT EXISTS (SELECT 1 FROM reminder_log r WHERE r.todo_id = t.id AND r.remind_at = t.remind_at)",
         &[&now],
@@ -485,6 +496,95 @@ pub fn due_reminders(conn: &Connection) -> AppResult<Vec<RemindItem>> {
             note_id: None,
             record_id: None,
         });
+    }
+
+    // 重复待办的提醒（本次修复）。
+    // 之前的做法：本体行上存一串 remind_at，处理过一次（忽略/再提醒/完成某天）就把这串
+    // 时刻记进 reminder_log，本体从此被压制——之后每天的实例界面上照样显示提醒时间，
+    // 实际却永远不再提醒（「到时间不会提醒」的主因）。
+    // 现在改成按「今天的出现」现场拼键：今天按规则出现、没完成、没跳过，
+    // 就用「今天 + 提醒时刻」当提醒键，处理日志也按这个键记，只压当天，明天是新键。
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let today_d = NaiveDate::parse_from_str(&today, "%Y-%m-%d").ok();
+    let mut rep_stmt = conn.prepare(
+        "SELECT id, title, remind_at, repeat_rule, due_date FROM todos
+         WHERE deleted_at IS NULL AND is_done = 0 AND remind_at IS NOT NULL
+           AND IFNULL(repeat_rule, '') <> ''",
+    )?;
+    let rep_rows = rep_stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(rep_stmt);
+    for (id, title, remind_at, rule, base_due) in rep_rows {
+        let at_n = norm_minute(&remind_at);
+        if at_n.len() < 16 {
+            continue;
+        }
+        let date_part = &at_n[..10];
+        let time_part = &at_n[11..16];
+        // 提醒定在了将来的某天：只在那一天准点提醒（一次性预告）
+        if date_part > today.as_str() {
+            if at_n.as_str() <= now.as_str() && !reminder_logged(conn, &id, &at_n) {
+                out.push(RemindItem {
+                    todo_id: id,
+                    step_id: None,
+                    title,
+                    remind_at: at_n,
+                    note_id: None,
+                    record_id: None,
+                });
+            }
+            continue;
+        }
+        // 按今天这次出现拼键（Some = base/今天解析失败就不提醒，和展开逻辑一致）
+        let (Some(base), Some(day)) = (
+            base_due.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+            today_d,
+        ) else {
+            continue;
+        };
+        if !crate::repeat::occurs_on(&rule, base, day) {
+            continue;
+        }
+        let done_today = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM todo_done_dates WHERE todo_id = ?1 AND day = ?2)",
+                params![id, today],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if done_today {
+            continue;
+        }
+        let skip_today = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM todo_skip_dates WHERE todo_id = ?1 AND day = ?2)",
+                params![id, today],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if skip_today {
+            continue;
+        }
+        let composed = format!("{} {}", today, time_part);
+        if composed.as_str() <= now.as_str() && !reminder_logged(conn, &id, &composed) {
+            out.push(RemindItem {
+                todo_id: id,
+                step_id: None,
+                title,
+                remind_at: composed,
+                note_id: None,
+                record_id: None,
+            });
+        }
     }
 
     // 子任务的提醒：扫 steps_json（本次更新）
@@ -544,7 +644,7 @@ pub fn log_reminder(conn: &Connection, id: &str, remind_at: &str) -> AppResult<(
 
 /// “再提醒”：这一条记成已处理，把待办上的提醒时间改到新的时刻。
 pub fn snooze_reminder(conn: &Connection, id: &str, next_at: &str) -> AppResult<()> {
-    snooze_reminder_for(conn, id, None, next_at)
+    snooze_reminder_for(conn, id, None, next_at, None)
 }
 
 /// 时间轴记录提醒的“再提醒”：旧的记成已处理，把记录上的提醒时刻挪到新的时刻。
@@ -568,15 +668,22 @@ pub fn snooze_record(conn: &Connection, record_id: &str, next_at: &str) -> AppRe
 }
 
 /// 完整版（本次更新）：step_id 为空是顶层待办；有值则把该子任务的提醒时刻挪到新的时刻。
-pub fn snooze_reminder_for(conn: &Connection, id: &str, step_id: Option<&str>, next_at: &str) -> AppResult<()> {
+/// orig_at 是前端带回来的「正在提醒的那条时刻」：重复待办弹的是按天拼出来的时刻
+/// （见 due_reminders），和本体行上存的可能不一样，记处理日志要按它记才能对上。
+pub fn snooze_reminder_for(conn: &Connection, id: &str, step_id: Option<&str>, next_at: &str, orig_at: Option<&str>) -> AppResult<()> {
     match step_id {
         None => {
-            let remind_at: Option<String> = conn
-                .query_row("SELECT remind_at FROM todos WHERE id = ?1", params![id], |row| row.get(0))
-                .optional()?
-                .flatten();
-            if let Some(at) = remind_at {
-                log_reminder(conn, id, &at)?;
+            match orig_at {
+                Some(at) => log_reminder(conn, id, at)?,
+                None => {
+                    let remind_at: Option<String> = conn
+                        .query_row("SELECT remind_at FROM todos WHERE id = ?1", params![id], |row| row.get(0))
+                        .optional()?
+                        .flatten();
+                    if let Some(at) = remind_at {
+                        log_reminder(conn, id, &at)?;
+                    }
+                }
             }
             conn.execute(
                 "UPDATE todos SET remind_at = ?1, updated_at = ?2 WHERE id = ?3",
@@ -1289,6 +1396,11 @@ pub fn set_done(conn: &Connection, id: &str, done: bool) -> AppResult<Todo> {
         }
     } else {
         revert_auto(&mut todo.steps);
+        // 取消完成后重新武装提醒（本次修复）：完成时会把当时的提醒记成已处理，
+        // 勾错了反悔就该把这条处理记录删掉，不然到点提醒永远不再弹
+        if let Some(at) = &todo.remind_at {
+            let _ = conn.execute("DELETE FROM reminder_log WHERE todo_id = ?1 AND remind_at = ?2", params![id, at]);
+        }
     }
     write_status(conn, &todo, &now)?;
     Ok(todo)
