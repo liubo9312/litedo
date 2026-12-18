@@ -151,6 +151,39 @@ async function quickAdd() {
   adding.value = false
 }
 
+/** 分组重命名（对齐侧栏页签改名）：头部「重命名」按钮或双击组名进原地输入，回车/失焦确认，Esc 取消 */
+const renameOpen = ref(false)
+const renameValue = ref('')
+const renameEl = ref<HTMLInputElement | null>(null)
+
+function bindRenameEl(el: unknown) {
+  renameEl.value = (el as HTMLInputElement | null) ?? null
+}
+
+function startRename() {
+  if (!group.value) return
+  renameValue.value = group.value.name
+  renameOpen.value = true
+  void nextTick(() => renameEl.value?.focus())
+}
+
+async function commitRename() {
+  if (!renameOpen.value) return
+  const g = group.value
+  renameOpen.value = false
+  if (!g) return
+  const title = renameValue.value.trim()
+  if (!title) return
+  if (title.length > 20) {
+    ui.notify('名称最多 20 个字符')
+    return
+  }
+  await ui.perform(async () => {
+    await api.notes.groupRename(g.id, title)
+    await notes.loadGroups()
+  })
+}
+
 /** 删除分组：组内便签回到未分组 */
 async function deleteGroup() {
   const g = group.value
@@ -250,8 +283,20 @@ async function toggleSide(note: Note) {
     <header class="gv-head">
       <button class="gv-crumb-root" @click="backToLibrary">便签库</button>
       <span class="gv-crumb-sep">›</span>
-      <span class="gv-crumb-name">{{ group?.name ?? '分组' }}</span>
+      <input
+        v-if="renameOpen"
+        :ref="bindRenameEl"
+        v-model="renameValue"
+        class="gv-crumb-name gv-rename-input"
+        maxlength="20"
+        title="回车确认，Esc 取消"
+        @keydown.enter.prevent="commitRename"
+        @keydown.esc.prevent="renameOpen = false"
+        @blur="commitRename"
+      />
+      <span v-else class="gv-crumb-name" title="双击改名" @dblclick="startRename">{{ group?.name ?? '分组' }}</span>
       <span class="gv-flex" />
+      <button class="gv-mini" title="重命名分组" @click="startRename">重命名</button>
       <button class="gv-mini" title="从侧边收起" @click="unpin">从侧边收起</button>
       <button class="gv-mini danger" title="删除分组（组内便签回到未分组）" @click="deleteGroup">删除分组</button>
     </header>
@@ -387,6 +432,23 @@ async function toggleSide(note: Note) {
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 面包屑原地改名输入框：沿用组名字号，边框随面板 */
+.gv-rename-input {
+  flex: 0 1 auto;
+  min-width: 0;
+  width: 180px;
+  padding: 2px 8px;
+  border: 1px solid var(--accent);
+  border-radius: calc(7px * var(--scale));
+  background: var(--surface-panel);
+  color: var(--text-1);
+  font-weight: 700;
+}
+
+.gv-rename-input:focus {
+  outline: none;
 }
 
 .gv-flex {

@@ -2,7 +2,7 @@
 // 便签库（N 组）：面板内视图，点页签栏的「便签库」进入。
 // 新建分组 / 新建便签 / 更多(导出·归档·删除·侧边全部显示·收起) / 搜索 / 全选 / 展示方式。
 // 分组行和便签卡上的开关 = 是否在侧边页签栏显示；卡片勾选 = 批量操作对象。
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { usePanelTeleport } from '../lib/panelTeleport'
 import { api } from '../lib/api'
 import { useNotes } from '../stores/notes'
@@ -244,6 +244,42 @@ async function gmDelete() {
   await deleteGroup(g)
 }
 
+/** 分组重命名（对齐侧栏页签改名）：右键菜单或双击组名进原地输入，回车/失焦确认，Esc 取消 */
+const renameGroup = ref<{ id: string; value: string } | null>(null)
+const groupRenameEl = ref<HTMLInputElement | null>(null)
+
+function bindGroupRenameEl(el: unknown) {
+  groupRenameEl.value = (el as HTMLInputElement | null) ?? null
+}
+
+function startGroupRename(g: NoteGroup) {
+  renameGroup.value = { id: g.id, value: g.name }
+  void nextTick(() => groupRenameEl.value?.focus())
+}
+
+function gmRename() {
+  const g = groupMenu.value?.group
+  groupMenu.value = null
+  if (!g) return
+  startGroupRename(g)
+}
+
+async function commitGroupRename() {
+  const box = renameGroup.value
+  renameGroup.value = null
+  if (!box) return
+  const title = box.value.trim()
+  if (!title) return
+  if (title.length > 20) {
+    ui.notify('名称最多 20 个字符')
+    return
+  }
+  await ui.perform(async () => {
+    await api.notes.groupRename(box.id, title)
+    await reload()
+  })
+}
+
 async function nmPin() {
   const n = noteMenu.value?.note
   noteMenu.value = null
@@ -443,7 +479,19 @@ async function sideAll(show: boolean) {
         <p class="sec">分组</p>
         <div v-for="g in visibleGroups" :key="g.id" class="group-row" @contextmenu.stop.prevent="openGroupMenu($event, g)">
           <input type="checkbox" class="card-check gcheck" :checked="selectedGroups.has(g.id)" @change="toggleGroupOne(g.id)" @click.stop />
-          <span class="gname enter" title="点击进入分组查看组内便签" @click.stop="enterGroup(g)"><span class="gic">📁</span>{{ g.name }}</span>
+          <input
+            v-if="renameGroup?.id === g.id"
+            :ref="bindGroupRenameEl"
+            v-model="renameGroup.value"
+            class="gname-input"
+            maxlength="20"
+            title="回车确认，Esc 取消"
+            @keydown.enter.prevent="commitGroupRename"
+            @keydown.esc.prevent="renameGroup = null"
+            @blur="commitGroupRename"
+            @click.stop
+          />
+          <span v-else class="gname enter" title="点击进入分组查看组内便签，双击改名" @click.stop="enterGroup(g)" @dblclick.stop.prevent="startGroupRename(g)"><span class="gic">📁</span>{{ g.name }}</span>
           <span class="gcount">{{ g.count }}</span>
           <button
             class="pin"
@@ -480,6 +528,7 @@ async function sideAll(show: boolean) {
 
     <!-- 分组右键菜单（本次更新） -->
     <div v-if="groupMenu" class="lib-menu" :style="{ left: `${groupMenu.x}px`, top: `${groupMenu.y}px` }">
+      <button class="lib-menu-item" @click="gmRename">重命名分组</button>
       <button class="lib-menu-item" @click="gmPin">{{ groupMenu.group.pinned ? '从侧边收起页签' : '生成到侧边' }}</button>
       <button class="lib-menu-item" @click="gmSide(true)">整组在侧边显示</button>
       <button class="lib-menu-item" @click="gmSide(false)">整组从侧边收起</button>
@@ -709,6 +758,23 @@ async function sideAll(show: boolean) {
   color: var(--text-1);
   font-size: 12.5px;
   font-weight: 600;
+}
+
+/* 分组原地改名输入框：占满组名位置，风格随面板 */
+.gname-input {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--accent);
+  border-radius: calc(6px * var(--scale));
+  background: var(--surface-panel);
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.gname-input:focus {
+  outline: none;
 }
 
 .gic {
