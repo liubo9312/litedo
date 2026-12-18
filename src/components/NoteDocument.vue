@@ -566,14 +566,17 @@ function onDocMousedown(event: MouseEvent) {
   if (!t.closest('.tb-color-wrap')) {
     tagsOpen.value = false
     fontColorOpen.value = false
+    fontBgOpen.value = false
   }
 }
 
 // ---- 字号 / 字体 / 文字颜色：给选中文字套内联样式（随内容保存） ----
 const fonts = ref<string[]>([])
 const fontColorOpen = ref(false)
+// 文字背景色（荧光笔效果）：和字色同一套包裹 span 的路子，选“无”时套 transparent 盖掉旧底色
+const fontBgOpen = ref(false)
 
-function applyInline(prop: 'fontSize' | 'fontFamily' | 'color', value: string) {
+function applyInline(prop: 'fontSize' | 'fontFamily' | 'color' | 'backgroundColor', value: string) {
   editorEl.value?.focus()
   const sel = window.getSelection()
   if (!sel || sel.isCollapsed) {
@@ -1130,6 +1133,7 @@ watch(
     tableOpen.value = false
     cellColorOpen.value = false
     fontColorOpen.value = false
+    fontBgOpen.value = false
     tagsOpen.value = false
     imgPop.value = null
     popImg = null
@@ -1552,9 +1556,18 @@ function sanitizeRecHtml(html: string): string {
         const attach = el.getAttribute('data-attach') ?? ''
         if (attach) clone.setAttribute('data-attach', attach.slice(0, 200))
         const color = el.style.color || el.getAttribute('color') || ''
+        // 背景色走 CSSOM 取值，只会是合法颜色值（url() 进不来），白名单放行没有注入面
+        const bg = el.style.backgroundColor || ''
         const lh = el.style.lineHeight || ''
         const weight = el.style.fontWeight || ''
-        const style = [color ? `color:${color}` : '', lh ? `line-height:${lh}` : '', weight ? `font-weight:${weight}` : ''].filter(Boolean).join(';')
+        const style = [
+          color ? `color:${color}` : '',
+          bg ? `background-color:${bg}` : '',
+          lh ? `line-height:${lh}` : '',
+          weight ? `font-weight:${weight}` : '',
+        ]
+          .filter(Boolean)
+          .join(';')
         if (style) clone.setAttribute('style', style)
       }
       clone.append(...walk(el))
@@ -1574,8 +1587,8 @@ function recExec(cmd: string, val?: string) {
   const el = (activeRecEditor.value ?? 'composer') === 'edit' ? editRecContentEl.value : recContentEl.value
   if (!el) return
   el.focus()
-  // 字色/行间距需要 span style；加粗等基础样式用标签（净化器白名单更稳）
-  document.execCommand('styleWithCSS', false, cmd === 'foreColor' ? 'true' : 'false')
+  // 字色/底色/行间距需要 span style；加粗等基础样式用标签（净化器白名单更稳）
+  document.execCommand('styleWithCSS', false, cmd === 'foreColor' || cmd === 'hiliteColor' ? 'true' : 'false')
   document.execCommand(cmd, false, val)
   syncRecInput()
 }
@@ -1675,7 +1688,7 @@ function recBold() {
 const recMenu = ref<{ x: number; y: number; which: 'composer' | 'edit'; recordId?: string | null } | null>(null)
 const recMenuPos = ref({ x: 0, y: 0 })
 const recLinkUrl = ref('')
-const recMenuSub = ref<'' | 'link' | 'color' | 'lh' | 'insert'>('') // 当前展开的子菜单
+const recMenuSub = ref<'' | 'link' | 'color' | 'bg' | 'lh' | 'insert'>('') // 当前展开的子菜单
 const recLineHeight = ref('1.5')
 const REC_COLORS = ['#e05a5a', '#e8a23c', '#57b39a', '#5a8fd0', '#9a6bd0', '#333333']
 const recLinkOpen = ref(false) // 右键菜单里的链接子行
@@ -1782,6 +1795,12 @@ function menuClearFormat() {
 
 function menuColor(color: string) {
   recExec('foreColor', color)
+  recMenu.value = null
+}
+
+/** 文字背景色（荧光笔）：hiliteColor 出 background-color 的 span；transparent 当作清除 */
+function menuBgColor(color: string) {
+  recExec('hiliteColor', color)
   recMenu.value = null
 }
 
@@ -1943,6 +1962,12 @@ async function saveEditRecord() {
               <input v-model="newTagName" class="tg-input" placeholder="新标签" @keydown.enter.prevent="addTag" />
               <button class="tg-add" @click="addTag">添加</button>
             </div>
+          </div>
+        </div>
+        <div class="tb-color-wrap">
+          <button class="tb" title="文字背景色" @click="fontBgOpen = !fontBgOpen">A<span class="a-bar bg-bar" /></button>
+          <div v-if="fontBgOpen" class="color-pop" @mousedown.stop>
+            <ColorPicker :color="null" @commit="(hex) => { applyInline('backgroundColor', hex ?? 'transparent'); fontBgOpen = false }" />
           </div>
         </div>
         <button class="tb" title="无序列表" @click="fmt('insertUnorderedList')">•</button>
@@ -2361,6 +2386,7 @@ async function saveEditRecord() {
           <button class="rfm-tool" title="项目符号列表" @click="menuList"><Icon name="list" :size="13" /></button>
           <button class="rfm-tool" title="链接" @click="recMenuSub = recMenuSub === 'link' ? '' : 'link'"><Icon name="link" :size="13" /></button>
           <button class="rfm-tool ta-color-a" title="文字颜色" @click="recMenuSub = recMenuSub === 'color' ? '' : 'color'"><b>A</b></button>
+          <button class="rfm-tool" title="文字背景色" @click="recMenuSub = recMenuSub === 'bg' ? '' : 'bg'"><b class="a-bg">A</b></button>
         </div>
         <div v-if="recMenuSub === 'link'" class="rfm-link-row" @mousedown.stop.prevent>
           <input v-model="recLinkUrl" class="rfm-link-input" placeholder="http(s):// 地址" @keydown.enter.prevent="menuLinkApply" />
@@ -2368,6 +2394,10 @@ async function saveEditRecord() {
         </div>
         <div v-if="recMenuSub === 'color'" class="rfm-color-row" @mousedown.stop.prevent>
           <button v-for="c in REC_COLORS" :key="c" class="rfm-color" :style="{ background: c }" @click="menuColor(c)" />
+        </div>
+        <div v-if="recMenuSub === 'bg'" class="rfm-color-row" @mousedown.stop.prevent>
+          <button class="rfm-color rfm-bg-none" title="无底色" @click="menuBgColor('transparent')" />
+          <button v-for="c in REC_COLORS" :key="c" class="rfm-color" :style="{ background: c }" @click="menuBgColor(c)" />
         </div>
         <span class="rfm-sep" />
         <button class="rfm-row" @click="menuClearFormat">清除格式</button>
@@ -2627,6 +2657,14 @@ async function saveEditRecord() {
   bottom: 4px;
   height: 2px;
   background: var(--accent-strong);
+}
+
+/* 背景色按钮的荧光条：粗半透明色带，和字色的细下划线区分 */
+.bg-bar {
+  height: 7px;
+  bottom: 3px;
+  border-radius: 1.5px;
+  opacity: 0.55;
 }
 
 .color-pop {
@@ -4107,6 +4145,31 @@ async function saveEditRecord() {
 .ta-color-a b {
   border-bottom: 2px solid var(--accent);
   line-height: 1;
+}
+
+/* 背景色按钮：A 字带荧光底带，和字色的下划线 A 区分 */
+.a-bg {
+  line-height: 1;
+  padding: 0 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+/* “无底色”色板：白底红斜线，清除选中文字的背景色 */
+.rfm-bg-none {
+  position: relative;
+  background: #fff;
+}
+
+.rfm-bg-none::after {
+  content: '';
+  position: absolute;
+  left: -3px;
+  right: -3px;
+  top: 50%;
+  height: 1.6px;
+  background: #e05a5a;
+  transform: rotate(-45deg);
 }
 
 .rfm-fly {

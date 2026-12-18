@@ -9,6 +9,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, messageOf } from '../lib/api'
 import { todayString } from '../lib/date'
 import { isLegalWorkday } from '../lib/holidays'
+import { PALETTE } from '../lib/palette'
 import type { Step, Todo } from '../types'
 import { useCollections } from '../stores/collections'
 import { useUi } from '../stores/ui'
@@ -139,6 +140,20 @@ async function addTag() {
   tagSearch.value = ''
   await collections.load()
   toggleTag(tag.id)
+}
+
+/** 快捷新建清单：照标签区的路子，搜索框里输入名字直接建（色板轮着给色），建完自动选给当前待办 */
+async function addList() {
+  const name = listSearch.value.trim()
+  if (!name) return
+  const color = PALETTE[collections.lists.length % PALETTE.length]
+  const ok = await ui.perform(() => collections.createList(name, color))
+  if (!ok) return
+  listSearch.value = ''
+  ui.notify(`已创建清单“${name}”`)
+  // 重名由后端拦，能走到这里名字必唯一；load() 已刷新，按名找回新清单
+  const created = collections.lists.find((l) => l.name === name)
+  if (created) setList(created.id)
 }
 
 function toggleTag(tagId: string) {
@@ -638,7 +653,8 @@ function confirmCustom() {
             <!-- 所属清单：原版方式，直接在卡片下方展开（不是弹层） -->
             <div v-if="popup === 'list' && !isStep" class="card-inline">
               <div class="tag-search">
-                <input v-model="listSearch" placeholder="搜索清单" />
+                <input v-model="listSearch" placeholder="搜索或新建清单" @keydown.enter.prevent="addList" />
+                <button class="add-mini" :disabled="!listSearch.trim()" @click="addList">添加</button>
               </div>
               <div class="tag-pop-list">
                 <button class="pop-item" @click="setList(null)">
@@ -651,6 +667,7 @@ function confirmCustom() {
                   <span class="tag-name">{{ l.name }}</span>
                   <span class="choice-dot" :class="{ on: todo.listId === l.id }"><Icon v-if="todo.listId === l.id" name="check" :size="11" /></span>
                 </button>
+                <p v-if="!listsFiltered.length" class="pop-empty">没有匹配的清单，可在上方创建</p>
               </div>
             </div>
           </div>
