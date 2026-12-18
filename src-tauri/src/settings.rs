@@ -345,9 +345,12 @@ pub struct CalendarSettings {
     /// 保留有安排的日期：隐藏日期有待办时仍显示
     #[serde(default = "default_true")]
     pub keep_scheduled: bool,
-    /// 待办条背景色（本次更新）：None 用主题默认
+    /// 待办条背景色（预留）：None 用主题默认
     #[serde(default)]
     pub todo_bg: Option<String>,
+    /// 日历待办配色模式（本次更新）：list 按清单颜色（默认）/ priority 按优先级 / status 按状态
+    #[serde(default = "default_todo_color_mode")]
+    pub todo_color_mode: String,
     /// 日历里当天待办的排序方式（本次更新）：manual / deadline / time / priority / added
     /// 注意要给函数默认值：字段级 #[serde(default)] 对 String 是空串，会让 check 报“排序方式不对”
     #[serde(default = "default_cal_sort")]
@@ -364,6 +367,10 @@ fn default_day_mode() -> String {
 
 fn default_cal_sort() -> String {
     "manual".into()
+}
+
+fn default_todo_color_mode() -> String {
+    "list".into()
 }
 
 fn default_display_mode() -> String {
@@ -392,6 +399,7 @@ impl Default for CalendarSettings {
             custom_days: Vec::new(),
             keep_scheduled: true,
             todo_bg: None,
+            todo_color_mode: default_todo_color_mode(),
             sort: default_cal_sort(),
             display_mode: default_display_mode(),
             window: WindowState { width: 960.0, height: 640.0, ..WindowState::default() },
@@ -661,6 +669,9 @@ impl Settings {
         if !matches!(self.calendar.display_mode.as_str(), "default" | "compact") {
             return fail("日历显示模式不对");
         }
+        if !matches!(self.calendar.todo_color_mode.as_str(), "list" | "priority" | "status") {
+            return fail("日历待办配色方式不对");
+        }
         if !matches!(self.expand_mode.as_str(), "hover" | "click") {
             return fail("展开方式不对");
         }
@@ -833,6 +844,9 @@ pub fn save_calendar_window(conn: &Connection, window: WindowState) -> AppResult
 fn normalize(settings: &mut Settings) {
     if !matches!(settings.calendar.sort.as_str(), "manual" | "deadline" | "time" | "priority" | "added") {
         settings.calendar.sort = default_cal_sort();
+    }
+    if !matches!(settings.calendar.todo_color_mode.as_str(), "list" | "priority" | "status") {
+        settings.calendar.todo_color_mode = default_todo_color_mode();
     }
 }
 

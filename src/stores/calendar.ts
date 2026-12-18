@@ -6,6 +6,7 @@ import { computed, ref } from 'vue'
 import { api } from '../lib/api'
 import { addDays, addMonths, daySpan, daysInMonth, monthStart, startOfWeek, todayString } from '../lib/date'
 import type { CalendarCounts, Todo } from '../types'
+import type { TodoColorMode } from '../lib/todoColor'
 
 export type CalendarMode = 'month' | 'week'
 
@@ -24,6 +25,8 @@ export const useCalendar = defineStore('calendar', () => {
   const sortMode = ref<'manual' | 'deadline' | 'time' | 'priority' | 'added'>('manual')
   /** 月视图显示模式（本次更新）：default 常规 / compact 紧凑（原版风格，色块铺满格子） */
   const displayMode = ref<'default' | 'compact'>('default')
+  /** 待办配色模式（本次更新）：list 清单色（默认）/ priority 优先级色 / status 状态色 */
+  const colorMode = ref<TodoColorMode>('list')
   let ticket = 0
   let unlisten: UnlistenFn | undefined
 
@@ -215,5 +218,5 @@ export const useCalendar = defineStore('calendar', () => {
     unlisten?.()
   }
 
-  return { mode, anchor, selected, counts, range, days, items, sortMode, displayMode, load, tasksOf, reorderWithinDay, shift, goToday, setMode, toggleSelected, toggleDone, start, stop, filter, filterActive, setFilter, resetFilter }
+  return { mode, anchor, selected, counts, range, days, items, sortMode, displayMode, colorMode, load, tasksOf, reorderWithinDay, shift, goToday, setMode, toggleSelected, toggleDone, start, stop, filter, filterActive, setFilter, resetFilter }
 })

@@ -1,11 +1,10 @@
 <script setup lang="ts">
-// 紧凑模式的待办色块（本次更新，月/周视图共用）：状态内置配色、小完成圈、点击进编辑。
-// 配色不开放自定义：已完成灰优先；设了优先级用优先级色（高红/中橙/低绿）；无优先级按状态
-// 逾期红 / 时间段蓝 / 今天到期橙 / 普通青绿。
+// 紧凑模式的待办色块（本次更新，月/周视图共用）：小完成圈、点击进编辑。
+// 配色由日历设置的"待办颜色"决定：清单色（默认）/ 优先级色 / 状态色，见 lib/todoColor.ts。
 import { computed, ref } from 'vue'
 import type { Todo } from '../types'
 import { titleToPlain } from '../lib/titleFormat'
-import { todayString } from '../lib/date'
+import { useTodoColor } from '../lib/todoColor'
 import { useCalendar } from '../stores/calendar'
 import { useUi } from '../stores/ui'
 import { draggingChip, setDraggingChip } from './dragState'
@@ -72,21 +71,9 @@ function onChipDrop(event: DragEvent) {
   void cal.reorderWithinDay(props.day, drag.id, props.todo.id)
 }
 
-const bg = computed(() => {
-  const today = todayString()
-  if (props.todo.done) return '#a8adb3'
-  // 设了优先级就直接用优先级色（高=红/中=橙/低=绿，同主面板小圆点的主题变量），改优先级实时跟着变；
-  // 没优先级才按状态配色：逾期红 / 时间段蓝 / 今天到期橙 / 普通青绿
-  if (props.todo.priority === 1) return 'var(--danger)'
-  if (props.todo.priority === 2) return 'var(--warn)'
-  if (props.todo.priority === 3) return 'var(--ok)'
-  const start = props.todo.dueDate
-  const end = props.todo.dueEndDate ?? props.todo.dueDate
-  if (start && (end ?? start) < today) return '#e05a6d'
-  if (start && props.todo.startTime) return '#5a8fd0'
-  if (start === today) return '#e8a23c'
-  return '#57b39a'
-})
+// 取色随清单色、优先级、设置实时更新（都在响应式 store 里）
+const colorOf = useTodoColor(() => cal.colorMode)
+const bg = computed(() => colorOf(props.todo))
 
 const titleText = computed(() => `${props.todo.startTime ? `${props.todo.startTime} ` : ''}${titleToPlain(props.todo.title)}`)
 </script>

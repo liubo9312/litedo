@@ -8,14 +8,25 @@ import { draggingChip, setDraggingChip } from './dragState'
 import { computed, ref } from 'vue'
 import type { Todo } from '../types'
 import { useCalendar } from '../stores/calendar'
+import { useCollections } from '../stores/collections'
+import { useTodoColor } from '../lib/todoColor'
 import { timeOf } from '../lib/date'
 
 const props = defineProps<{ todo: Todo; compact?: boolean; day?: string }>()
 
 const cal = useCalendar()
 const ui = useUi()
+const collections = useCollections()
 
-const priorityClass = (priority: number) => ['', 'high', 'medium', 'low'][priority] ?? ''
+// 小圆点跟着"待办颜色"设置走：默认清单色，无清单色时用优先级色（同色块）
+const colorOf = useTodoColor(() => cal.colorMode)
+const dotColor = computed<string | null>(() => {
+  if (props.todo.priority) return colorOf(props.todo)
+  if (cal.colorMode === 'list' && props.todo.listId) {
+    if (collections.lists.find((list) => list.id === props.todo.listId)?.color) return colorOf(props.todo)
+  }
+  return null
+})
 
 // 拖动武装延迟（同 QuadrantView 的修复）：draggable 常驻时，双击的手抖 1~2px 就被当成拖动，
 // 第二次点击被吞、dblclick 不触发——日历里"双击编辑有时没反应"的根因。
@@ -122,7 +133,7 @@ const timeBelow = computed(() => {
         <path d="m5.5 12.5 4.2 4.2L18.5 8" />
       </svg>
     </button>
-    <span v-if="todo.priority" class="dot" :class="priorityClass(todo.priority)" />
+    <span v-if="dotColor" class="dot" :style="{ background: dotColor }" />
     <div class="body">
       <span class="title">{{ titleToPlain(todo.title) }}</span>
       <span v-if="!timeBelow && todo.startTime && !compact" class="time">{{ todo.startTime }}</span>
@@ -194,18 +205,6 @@ const timeBelow = computed(() => {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
-}
-
-.dot.high {
-  background: var(--danger);
-}
-
-.dot.medium {
-  background: var(--warn);
-}
-
-.dot.low {
-  background: var(--ok);
 }
 
 .title {

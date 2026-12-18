@@ -277,8 +277,10 @@ export interface CalendarSettings {
   customDays: number[]
   /** 保留有安排的日期：隐藏日期有待办时仍显示 */
   keepScheduled: boolean
-  /** 待办条背景色（本次更新）：null 用主题默认 */
+  /** 待办条背景色（预留）：null 用主题默认 */
   todoBg: string | null
+  /** 日历待办配色：list 清单色（默认）/ priority 优先级色 / status 状态色 */
+  todoColorMode: 'list' | 'priority' | 'status'
   /** 日历里当天待办的排序方式（本次更新）：manual / deadline / time / priority / added */
   sort: string
   /** 月视图显示模式（本次更新）：default 常规 / compact 紧凑（原版风格色块） */

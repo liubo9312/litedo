@@ -13,6 +13,7 @@ import { daysInMonth, monthStart, todayString } from '../lib/date'
 import { isLegalRestday, isLegalWorkday, weekdayOf } from '../lib/holidays'
 import { applySkin, applyTranslucency } from '../lib/skins'
 import { useCalendar } from '../stores/calendar'
+import type { TodoColorMode } from '../lib/todoColor'
 import { useCollections } from '../stores/collections'
 import { useUi } from '../stores/ui'
 import { useSettings } from '../stores/settings'
@@ -36,13 +37,18 @@ const pinned = ref(false)
 const fontColor = ref<string | null>(null)
 const colorOpen = ref(false)
 
-// ---- 日历设置（本次更新）：显示模式 + 当天待办排序方式 ----
-// 色块颜色不开放自定义，按状态内置（见 MonthGrid 的 chipBg）
+// ---- 日历设置（本次更新）：待办配色 + 显示模式 + 当天待办排序方式 ----
 const settingsOpen = ref(false)
 type CalSort = 'manual' | 'deadline' | 'time' | 'priority' | 'added'
 const calSort = ref<CalSort>('manual')
 type CalDisplay = 'default' | 'compact'
 const calDisplay = ref<CalDisplay>('default')
+const calColorMode = ref<TodoColorMode>('list')
+const CAL_COLOR_OPTIONS: { value: TodoColorMode; label: string }[] = [
+  { value: 'list', label: '清单颜色' },
+  { value: 'priority', label: '优先级颜色' },
+  { value: 'status', label: '状态颜色' },
+]
 const CAL_SORT_OPTIONS: { value: string; label: string }[] = [
   { value: 'manual', label: '手动顺序' },
   { value: 'deadline', label: '按截止时间' },
@@ -63,8 +69,16 @@ function setCalDisplay(value: CalDisplay) {
   saveCalendarLook()
 }
 
+function setCalColorMode(value: TodoColorMode) {
+  calColorMode.value = value
+  cal.colorMode = value
+  saveCalendarLook()
+}
+
 function saveCalendarLook() {
-  ui.perform(() => api.settings.patch({ calendar: { sort: calSort.value, displayMode: calDisplay.value } }))
+  ui.perform(() => api.settings.patch({
+    calendar: { sort: calSort.value, displayMode: calDisplay.value, todoColorMode: calColorMode.value },
+  }))
 }
 
 // ---- 显示日（2026-11 更新：全部日期/工作日/休息日/自定义星期，周、月视图共用）----
@@ -155,6 +169,8 @@ async function loadSettings() {
   cal.sortMode = calSort.value
   calDisplay.value = settings.calendar.displayMode ?? 'default'
   cal.displayMode = calDisplay.value
+  calColorMode.value = settings.calendar.todoColorMode ?? 'list'
+  cal.colorMode = calColorMode.value
 }
 
 
@@ -429,14 +445,14 @@ onUnmounted(() => {
       </div>
 
       <div class="cal-settings">
-        <button class="color-btn" title="日历设置：待办背景色、排序方式" @click="settingsOpen = !settingsOpen">
+        <button class="color-btn" title="日历设置：待办颜色、显示模式、排序方式" @click="settingsOpen = !settingsOpen">
           <Icon name="sliders" :size="15" />
         </button>
         <div v-if="settingsOpen" class="cal-settings-pop">
           <p class="cs-row">
-            <span class="cs-label">排序方式</span>
-            <select class="cs-select" :value="calSort" @change="setCalSort(($event.target as HTMLSelectElement).value as CalSort)">
-              <option v-for="option in CAL_SORT_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+            <span class="cs-label">待办颜色</span>
+            <select class="cs-select" :value="calColorMode" @change="setCalColorMode(($event.target as HTMLSelectElement).value as TodoColorMode)">
+              <option v-for="option in CAL_COLOR_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
             </select>
           </p>
           <p class="cs-row">
@@ -446,7 +462,13 @@ onUnmounted(() => {
               <option value="compact">紧凑（原版风格）</option>
             </select>
           </p>
-          <p class="cs-hint">紧凑模式色块按状态着色：完成灰、逾期红、时间段蓝、今天橙、普通青绿；只作用于月视图</p>
+          <p class="cs-row">
+            <span class="cs-label">排序方式</span>
+            <select class="cs-select" :value="calSort" @change="setCalSort(($event.target as HTMLSelectElement).value as CalSort)">
+              <option v-for="option in CAL_SORT_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+          </p>
+          <p class="cs-hint">清单色优先，没设清单色退回优先级色，再退回状态色；已完成的待办恒为灰色。周、月视图共用。</p>
         </div>
       </div>
 
