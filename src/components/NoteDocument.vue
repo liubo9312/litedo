@@ -1251,11 +1251,13 @@ function onEditorKeydown(event: KeyboardEvent) {
   if (!sel || !sel.isCollapsed) return
   const block = getBlock(sel.anchorNode)
   if (!block) return
-  // 空引用行上回车 = 跳出引用（内核默认会续开一条引用，用户只能被关在里面）
+  // 引用里的回车（双回车语义）：非空行 = 软换行续一条引用（内核默认会把新行劈到引用外）；
+  // 空行 = 引用到此结束，光标前的行保留引用、光标起移出到引用外的段落
   const container = containerBlock(sel.anchorNode)
-  if (container?.tagName === 'BLOCKQUOTE' && caretOnBlankLine()) {
+  if (container?.tagName === 'BLOCKQUOTE') {
     event.preventDefault()
-    unwrapWithCaret(container)
+    if (caretOnBlankLine() || caretAfterTrailingBr(container, sel)) exitQuoteAtCaret(container)
+    else document.execCommand('insertLineBreak')
     scheduleSave()
     return
   }
@@ -1318,6 +1320,14 @@ function caretOnBlankLine(): boolean {
   return blankAfter
 }
 
+/** 光标紧跟引用末尾的 <br>（存量老内容的单尾 br）：渲染在空行上，该退出。
+ *  内核的 lineboundary 会把这个位置算回上一行，caretOnBlankLine 判不到，得单独判。 */
+function caretAfterTrailingBr(container: HTMLElement, sel: Selection): boolean {
+  const range = sel.getRangeAt(0)
+  if (!range.collapsed || range.startContainer !== container) return false
+  return range.startOffset === container.childNodes.length && container.lastChild instanceof HTMLBRElement
+}
+
 /** 解开块容器：子内容提升出来，行内内容包成 <p>，块级子节点（列表/表格等）原样带走 */
 function unwrapWithCaret(block: HTMLElement) {
   const sel = window.getSelection()
@@ -1362,6 +1372,50 @@ function unwrapWithCaret(block: HTMLElement) {
     const first = frag.firstChild
     if (first) restoreCaret(first, 0)
   }
+}
+
+/** 引用内空行回车 = 从光标切断引用：光标前的内容留在引用里，光标起（含后面的内容）移出到引用外的段落。
+ *  和 unwrapWithCaret 的区别：那个是整壳全解（前面的引用也没了），这个是「引用到此结束」。 */
+function exitQuoteAtCaret(block: HTMLElement) {
+  const sel = window.getSelection()
+  if (!sel || !sel.rangeCount) {
+    unwrapWithCaret(block)
+    return
+  }
+  const marker = document.createElement('span')
+  marker.setAttribute('data-ld-caret', '')
+  sel.getRangeAt(0).insertNode(marker)
+  const children = Array.from(block.childNodes)
+  const idx = children.indexOf(marker)
+  marker.remove()
+  // 标记落进了内联元素深处（不在直接子级）结构切不开，退回整壳解掉的老行为
+  if (idx < 0) {
+    unwrapWithCaret(block)
+    return
+  }
+  const beforeNodes = children.slice(0, idx)
+  const afterNodes = children.slice(idx + 1)
+  // 空行两侧的 <br> 属于空行本身，各修掉一个，切断后首尾不多空行
+  if (beforeNodes.length && beforeNodes[beforeNodes.length - 1] instanceof HTMLBRElement) beforeNodes.pop()
+  if (afterNodes.length && afterNodes[0] instanceof HTMLBRElement) afterNodes.shift()
+  const after = document.createElement('p')
+  for (const n of afterNodes) after.appendChild(n)
+  // 空段落按编辑器惯例补 <br>（<p><br></p>）：内核不认空 p 的 0 偏移是合法插入位，
+  // 光标放 br 之后，真实键盘输入才会落进这段（输入落回引用里的 bug 就是这里）
+  if (!after.childNodes.length) after.appendChild(document.createElement('br'))
+  // 切断点之前只剩空行 = 引用本来就空，直接扔壳
+  const quoteEmpty = !beforeNodes.some((n) => (n.textContent ?? '').trim() !== '')
+  if (quoteEmpty) block.replaceWith(after)
+  else {
+    const quote = document.createElement('blockquote')
+    for (const n of beforeNodes) quote.appendChild(n)
+    block.replaceWith(quote, after)
+  }
+  const r = document.createRange()
+  r.setStart(after, after.childNodes.length)
+  r.collapse(true)
+  sel.removeAllRanges()
+  sel.addRange(r)
 }
 
 /** 引用/代码块开关：光标已在里面 = 解开；在另一种容器里 = 先解旧壳再套新的 */
